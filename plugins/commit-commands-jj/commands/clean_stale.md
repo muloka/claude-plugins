@@ -1,6 +1,6 @@
 ---
 description: Cleans up a jj repository by fetching remote state — which prunes bookmarks deleted on the remote — and forgetting stale workspaces.
-allowed-tools: Bash(jj bookmark list:*), Bash(jj workspace:*), Bash(jj git fetch:*)
+allowed-tools: Bash(jj bookmark list:*), Bash(jj workspace:*), Bash(jj git fetch:*), Bash(ls -d:*)
 ---
 
 **CRITICAL: This is a jj (Jujutsu) plugin. You MUST NOT use ANY raw git commands — not even for context discovery. This includes git checkout, git commit, git diff, git log, git status, git add, git branch, git remote, git rev-parse, git config, git show, git fetch, git pull, git push, git merge, git rebase, git stash, git reset, git tag, or any other `git` invocation. Do not run `ls .git`, `git log`, `git remote -v` or similar to detect repo state. Always use jj equivalents (jj log, jj status, jj diff, etc.). The only exceptions are `jj git` subcommands (e.g. `jj git push`, `jj git fetch`) and `gh` CLI for GitHub operations.**
@@ -8,7 +8,9 @@ allowed-tools: Bash(jj bookmark list:*), Bash(jj workspace:*), Bash(jj git fetch
 ## Context
 
 - Bookmarks **before** the fetch (JSON): !`jj bookmark list --all -T 'json(self) ++ "\n"'`
-- Current workspaces (`STALE` = directory gone): !`jj workspace list --ignore-working-copy --no-pager -T 'if(self.root(), "live  ", "STALE ") ++ self.name() ++ "\t" ++ self.root() ++ "\n"'`
+- Workspaces (name, RECORDED root — not proof the directory exists): !`jj workspace list --ignore-working-copy --no-pager -T 'self.name() ++ "\t" ++ self.root() ++ "\n"'`
+- Current workspace (never a candidate): !`jj workspace list --ignore-working-copy --no-pager -T 'if(self.target().current_working_copy(), self.name() ++ "\n", "")'`
+- Git colocation (step 3's note applies only if colocated): !`jj git colocation status --ignore-working-copy`
 
 ## Your Task
 
@@ -50,33 +52,49 @@ you to find anything.**
    *last*: while it exists, the fetch is inert and the work can be verified
    before anything is dropped.
 
-2. **List workspaces, with staleness answered rather than guessed**
-   ```bash
-   jj workspace list --no-pager \
-     -T 'if(self.root(), "live  ", "STALE ") ++ self.name() ++ "\t" ++ self.root() ++ "\n"'
-   ```
+2. **Find stale workspaces — ask the filesystem, not jj**
 
    This half is real work. A workspace whose directory has been deleted stays
    registered indefinitely — no ordinary jj command clears it, and nothing in
    step 1 touches it.
 
-   **A missing root IS the staleness signal.** `self.root()` returns an
-   `Option`, and for a workspace whose directory is gone it renders as empty
-   rather than erroring — measured on jj 0.44.0, exit 0 with the name still
-   listed. So the template above answers the question outright: every `STALE`
-   row is a candidate for step 3, and no eyeballing of paths is involved.
-
-   Pin the template rather than reading the default output. jj 0.44 changed
-   what `jj workspace list` prints by default (roots were added), and this
-   command's correctness depends on that field being present — a dependency
-   worth stating in the command instead of inheriting from a default that has
-   already moved once.
-
-3. **Forget stale workspaces**
-   For each `STALE` row from step 2 (other than the default workspace):
+   **The Context listing cannot tell you which ones are stale.** `self.root()`
+   renders the *recorded* path whether or not the directory still exists —
+   exit 0, no warning (jj 0.46+). jj 0.44 rendered it empty, and this command
+   used to key on that, so on a current jj it read every deleted workspace as
+   live and found nothing to clean. jj's templates have no existence check, so
+   ask the filesystem: take every root from the Context list **except
+   `default` and the current workspace**, and check them in one command:
    ```bash
-   jj workspace forget <workspace-name>
+   ls -d -- <root> <root> ...
    ```
+   Every root `ls` reports as missing (`No such file or directory`) is
+   **STALE**; every root it prints is live. A row with an empty root has no
+   recorded path, so there is nothing to check: report it and leave it. With
+   no candidates, skip the `ls` — nothing is stale.
+
+   A workspace the user **moved** by hand also reads as STALE: jj never
+   updates a recorded root, not even after running in the new location
+   (measured on 0.48). That is why step 3's report names each path.
+
+3. **Forget stale workspaces — all of them in one command**
+   ```bash
+   jj workspace forget <stale-name> <stale-name> ...
+   ```
+   One command is one operation, so a single `jj undo` restores every
+   registration it removed. Forgetting them one at a time would leave one undo
+   per workspace.
+
+   **In a colocated repo, Git keeps each forgotten workspace's worktree
+   registration.** jj 0.46+ makes every new workspace of a colocated repo a Git
+   worktree too, and `jj workspace forget` unlinks that only while the
+   directory still exists — which, for a stale workspace, it no longer does.
+   The leftover is harmless except at its own path: a new workspace at
+   *exactly* that path fails with *"is a missing but already registered
+   worktree"*. The WorktreeCreate hook clears it for its own
+   `/tmp/jj-workspaces/` paths (project-setup-jj 0.21.3+); anywhere else, use a
+   different directory name. Do not reach into the Git directory to clear it
+   yourself.
 
 ## Expected Behavior
 
@@ -84,9 +102,14 @@ After executing these commands, you will:
 
 - Have the latest remote state fetched, with bookmarks deleted on the remote
   already pruned as part of that fetch
-- Have identified and forgotten any stale workspaces
+- Have identified stale workspaces from the filesystem and forgotten them
 - Report what was cleaned up — for bookmarks, that is whatever the fetch output
-  named (compare against the pre-fetch list in Context if you want the delta)
+  named (compare against the pre-fetch list in Context if you want the delta);
+  for workspaces, each forgotten name **with its recorded path**, plus one line:
+  if any of them was moved rather than deleted, `jj undo` (run next, before any
+  other jj command) brings the forgotten registrations back. If the Context's
+  colocation line says the repo is colocated, add that a new workspace at
+  exactly one of those paths will fail (step 3)
 
 If the fetch pruned nothing and no stale workspaces are found, report that no
 cleanup was needed.
