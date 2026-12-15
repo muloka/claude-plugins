@@ -311,6 +311,148 @@ else
   bad "one-argument call: expected exit 2, got $rc"
 fi
 
+# ------------------------------------------------------- Git worktree backing
+# jj 0.46+ backs every new workspace of a colocated repo with a Git worktree
+# (`jj git init` colocates by default, so every fixture in this suite is
+# colocated). `jj workspace forget` unlinks that worktree only while
+# <workspace>/.git still exists — jj's unlink_worktree returns early otherwise
+# (lib/src/git.rs, v0.48.0) — so a directory that vanished BEFORE the forget
+# (/tmp cleared by a reboot, an rm before the forget) leaves Git's registration
+# behind, exit 0, nothing printed. The next `jj workspace add` at that path then
+# fails inside `git worktree add`: "is a missing but already registered
+# worktree". Measured on jj 0.48.0.
+#
+# The oracle is git's own listing, not this suite's model of Git's admin files:
+# the hooks read those files, so an assertion built on the same reading would
+# agree with any mistake in it.
+git_wt() { R "$1" git worktree list --porcelain 2>/dev/null; }
+# registered <root> <name> : git lists a worktree at /…/jj-workspaces/UNIQ/<name>
+registered() { git_wt "$1" | grep -q "^worktree .*/jj-workspaces/$UNIQ/$2\$"; }
+
+root5=$(new_repo)
+seed_repo "$root5"
+ws7=$(HOOK "$root5" "$CREATE" "{\"name\":\"vanish\",\"cwd\":\"$root5/$UNIQ\"}" 2>/dev/null)
+if ! registered "$root5" vanish; then
+  # This jj predates worktree colocation (< 0.46): nothing for the hooks to
+  # clear, and nothing below would be exercised. Say so instead of passing.
+  ok "SKIPPED Git worktree arms: this jj does not back workspaces with Git worktrees"
+else
+  ok "fixture: a hook workspace in a colocated repo is a Git worktree"
+
+  # Remove hook, directory already gone. forget alone leaks here.
+  rm -rf "$ws7"
+  HOOK "$root5" "$REMOVE" "{\"worktree_path\":\"$ws7\",\"cwd\":\"$root5/$UNIQ\"}" >/dev/null 2>&1
+  if registered "$root5" vanish; then
+    bad "vanished dir: remove hook left Git's worktree registration behind"
+  else
+    ok "vanished dir: remove hook clears Git's worktree registration"
+  fi
+  if R "$root5" jj workspace list 2>/dev/null | grep -q '^workspace-vanish:'; then
+    bad "vanished dir: workspace-vanish still registered with jj"
+  else
+    ok "vanished dir: workspace forgotten"
+  fi
+
+  # A leak the hooks did not make — the manual or /clean_stale path: the
+  # directory vanished, then a bare `jj workspace forget`. The create hook must
+  # be able to reuse the name.
+  ws8=$(HOOK "$root5" "$CREATE" "{\"name\":\"reuse\",\"cwd\":\"$root5/$UNIQ\"}" 2>/dev/null)
+  rm -rf "$ws8"
+  R "$root5" jj workspace forget workspace-reuse >/dev/null 2>&1
+  if ! registered "$root5" reuse; then
+    ok "SKIPPED reuse arm: this jj's forget no longer leaks a vanished workspace's worktree — the create hook's clearing is now untested, and may be dead code"
+  else
+    ok "fixture: forget after the directory vanished leaks Git's registration"
+    ws8b=$(HOOK "$root5" "$CREATE" "{\"name\":\"reuse\",\"cwd\":\"$root5/$UNIQ\"}" 2>"$TMPROOT/reuse.err")
+    if [ "$ws8b" = "$ws8" ] && [ -f "$ws8/README.md" ]; then
+      ok "reuse: create hook reuses a name whose vanished worktree was leaked"
+    else
+      bad "reuse: create hook failed on a leaked name (printed '$ws8b'): $(tr '\n' ' ' < "$TMPROOT/reuse.err")"
+    fi
+    if R "$root5" jj workspace list 2>/dev/null | grep -q '^workspace-reuse:'; then
+      ok "reuse: workspace-reuse registered again"
+    else
+      bad "reuse: workspace-reuse not registered after the create hook"
+    fi
+    HOOK "$root5" "$REMOVE" "{\"worktree_path\":\"$ws8\",\"cwd\":\"$root5/$UNIQ\"}" >/dev/null 2>&1
+  fi
+
+  # Precision: the hooks clear THEIR path's registration and nothing else.
+  # A live worktree, another workspace's leak, and a locked leak at the hook's
+  # own path all survive. (`git worktree prune`, which jj runs itself on a live
+  # forget, would take the unlocked leak too — that is jj's call, not ours.)
+  wslive=$(HOOK "$root5" "$CREATE" "{\"name\":\"live\",\"cwd\":\"$root5/$UNIQ\"}" 2>/dev/null)
+  wsby=$(HOOK "$root5" "$CREATE" "{\"name\":\"bystander\",\"cwd\":\"$root5/$UNIQ\"}" 2>/dev/null)
+  rm -rf "$wsby"
+  R "$root5" jj workspace forget workspace-bystander >/dev/null 2>&1
+  wspin=$(HOOK "$root5" "$CREATE" "{\"name\":\"pinned\",\"cwd\":\"$root5/$UNIQ\"}" 2>/dev/null)
+  rm -rf "$wspin"
+  R "$root5" jj workspace forget workspace-pinned >/dev/null 2>&1
+  R "$root5" git worktree lock --reason "suite" "$wspin" >/dev/null 2>&1
+  ws9=$(HOOK "$root5" "$CREATE" "{\"name\":\"third\",\"cwd\":\"$root5/$UNIQ\"}" 2>/dev/null)
+  rm -rf "$ws9"
+  HOOK "$root5" "$REMOVE" "{\"worktree_path\":\"$ws9\",\"cwd\":\"$root5/$UNIQ\"}" >/dev/null 2>&1
+  HOOK "$root5" "$CREATE" "{\"name\":\"pinned\",\"cwd\":\"$root5/$UNIQ\"}" >/dev/null 2>&1
+  if registered "$root5" third; then
+    bad "precision: fixture — the remove hook did not clear its own path"
+  else
+    ok "precision: fixture — the remove hook cleared its own path"
+  fi
+  if registered "$root5" live && [ -d "$wslive" ]; then
+    ok "precision: a live worktree is untouched"
+  else
+    bad "precision: the live worktree's registration or directory is gone"
+  fi
+  if registered "$root5" bystander; then
+    ok "precision: another workspace's leaked registration is untouched"
+  else
+    bad "precision: the hooks cleared a registration for a path that was not theirs"
+  fi
+  if git_wt "$root5" | grep -A3 "^worktree .*/jj-workspaces/$UNIQ/pinned\$" | grep -q '^locked'; then
+    ok "precision: a locked registration at the hook's own path is respected"
+  else
+    bad "precision: a locked registration was cleared"
+  fi
+
+  # A second create under a name that is still LIVE (two `claude --worktree
+  # spike` sessions). The add fails on the jj side either way; the clearing that
+  # runs before it must not have deleted the first session's registration. This
+  # is the only case where the path matches and the target must be checked —
+  # through the relative gitdir jj writes.
+  HOOK "$root5" "$CREATE" "{\"name\":\"live\",\"cwd\":\"$root5/$UNIQ\"}" >/dev/null 2>&1
+  if registered "$root5" live && ! git_wt "$root5" | grep -A3 "^worktree .*/jj-workspaces/$UNIQ/live\$" | grep -q '^prunable'; then
+    ok "precision: a second create of a live name leaves its worktree registered"
+  else
+    bad "precision: a second create of a live name cleared (or broke) the live worktree's registration"
+  fi
+
+  # The same, with the gitdir written ABSOLUTE — what git < 2.48 writes, since
+  # jj asks for relative paths through a setting older git ignores. Only this
+  # arm reaches the absolute branch of the path resolution.
+  livegd="$(R "$root5" jj --ignore-working-copy git root 2>/dev/null)/worktrees/live/gitdir"
+  if [ -f "$livegd" ]; then
+    printf '%s/.git\n' "$wslive" > "$livegd"
+    HOOK "$root5" "$CREATE" "{\"name\":\"live\",\"cwd\":\"$root5/$UNIQ\"}" >/dev/null 2>&1
+    if [ -f "$livegd" ] && registered "$root5" live \
+       && ! git_wt "$root5" | grep -A3 "^worktree .*/jj-workspaces/$UNIQ/live\$" | grep -q '^prunable'; then
+      ok "precision: a live worktree with an absolute gitdir survives a second create"
+    else
+      bad "precision: a live worktree with an absolute gitdir was cleared by a second create"
+    fi
+  else
+    bad "fixture: git did not name the live worktree's entry 'live' — the absolute-gitdir arm cannot run"
+  fi
+fi
+
+# The clearing code is duplicated in both hooks (one file each, so the
+# installer's managed-script list does not grow). Hold the copies equal.
+fn_body() { sed -n '/^clear_stale_git_worktree()/,/^}/p' "$1"; }
+if [ -n "$(fn_body "$CREATE")" ] && [ "$(fn_body "$CREATE")" = "$(fn_body "$REMOVE")" ]; then
+  ok "clear_stale_git_worktree is identical in both hooks"
+else
+  bad "clear_stale_git_worktree differs between the hooks (or is missing from one)"
+fi
+
 # ---------------------------------------------------------------- repo copies
 # This repo runs its OWN copies of these hooks from .claude/hooks/ (that is
 # what .claude/settings.json points at), and nothing else compares them to the

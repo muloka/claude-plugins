@@ -93,6 +93,8 @@ jjtab() {
 
 Finish a side thread with `/finish` in-session, or manually: `jj workspace forget <name>` from the main checkout, then remove the directory.
 
+Keep that order. In a colocated repo, jj 0.46+ makes every new workspace a Git worktree too, and `jj workspace forget` unlinks that worktree only while the directory still exists. Delete the directory first and the forget still succeeds, but Git keeps the worktree registered. The next `jjtab <name>` then fails with *"is a missing but already registered worktree"*. The WorktreeCreate/Remove hooks clear this for the paths they make. Nothing clears it for a `jjtab` directory, or for a kaisen workspace (kaisen runs `jj workspace add` itself).
+
 ## Requirements
 
 - [jj (Jujutsu)](https://martinvonz.github.io/jj/) must be installed
