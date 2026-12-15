@@ -14,6 +14,54 @@ set -euo pipefail
 # A path outside /tmp/jj-workspaces/<repo>/ (or containing '..') now exits 2
 # and removes nothing; the old hook removed whatever it was given.
 
+# Clear the Git worktree registration a vanished workspace left at one path.
+#
+# jj 0.46+ backs each new workspace of a colocated repo with a Git worktree,
+# and `jj workspace forget` unlinks it, but only while <workspace>/.git still
+# exists: jj's unlink_worktree returns early otherwise (lib/src/git.rs,
+# v0.48.0). A directory that vanished first (/tmp cleared by a reboot, an rm
+# before the forget) leaves <git-dir>/worktrees/<id> behind, exit 0, and the
+# next `jj workspace add` at that path fails inside `git worktree add`: "is a
+# missing but already registered worktree".
+#
+# This deletes that one entry, as `git worktree prune` would (prune removes
+# <git-dir>/worktrees/<id> whole), and only an entry whose gitdir names THIS
+# path, whose target is gone, and which is not locked. git itself writes
+# `locked` while a worktree is still being created, so a concurrent add is
+# safe (and an add killed mid-way leaves `locked` behind; git's own prune
+# honours that too, so the name stays blocked until it is unlocked). It leaves
+# an emptied worktrees/ dir in place: removing it races another hook's first
+# `git worktree add`, which creates it a step before the entry inside it.
+# Not `git worktree prune` itself: that sweeps every missing worktree in
+# the repo, and these hooks run no git. A non-colocated repo has no worktrees
+# dir and a non-git backend has no git root; both return at once.
+#
+# Kept identical in jj-workspace-create.sh and jj-workspace-remove.sh (the hook
+# suite compares them), so the installer's managed-script list stays at three.
+#
+# $1 = the repo (any of its workspaces), $2 = <repo>/<name> under jj-workspaces/
+clear_stale_git_worktree() {
+  local gd admin target
+  gd=$(jj -R "$1" --ignore-working-copy git root 2>/dev/null) || return 0
+  [ -d "$gd/worktrees" ] || return 0
+  for admin in "$gd"/worktrees/*; do
+    [ -f "$admin/gitdir" ] || continue
+    [ ! -e "$admin/locked" ] || continue
+    target=$(cat "$admin/gitdir" 2>/dev/null) || continue
+    case "$target" in
+      */jj-workspaces/"$2"/.git) ;;
+      *) continue ;;
+    esac
+    # jj writes the gitdir relative to the admin entry; git may write it absolute.
+    case "$target" in
+      /*) ;;
+      *) target="$admin/$target" ;;
+    esac
+    [ ! -e "$target" ] || continue
+    rm -rf "$admin"
+  done
+}
+
 if [ "$#" -ge 2 ]; then
   workspace_path="$1"
   cwd="$2"
@@ -60,6 +108,12 @@ rel="${rel#/tmp/jj-workspaces/}"
 name="${rel#*/}"                      # drop the <repo> segment
 
 # Forget first (a failure here is not fatal — the workspace may already be
-# forgotten), then remove the directory.
+# forgotten), then remove the directory. Forgetting while the directory still
+# exists is what lets jj unlink the workspace's Git worktree (jj 0.46+, colocated).
 jj -R "$cwd" workspace forget "workspace-$name" 2>/dev/null || true
 rm -rf "$workspace_path"
+
+# Forget unlinked nothing if the directory was already gone, or if forget
+# failed above. Either way Git's registration for this path would outlive the
+# workspace and block the name's next create.
+clear_stale_git_worktree "$cwd" "$rel"
