@@ -564,61 +564,305 @@ else
   bad "finish.md allowed-tools lacks ExitWorktree or .claude/hooks/jj-workspace-remove.sh"
 fi
 
-# --- finish.md Option 2, run AS WRITTEN. The step-2 rebase is lifted out of the
-# file and executed, then step 3's bookmark move, so this checks the prose
-# rather than a hand-written stand-in for it. The scenario is the one Option 2
-# exists for: trunk moved since the work began (the reason step 1 fetches), the
-# work is a stack of two changes, and `@` is the empty change `jj commit` leaves
-# on top of the target — which Step 1 calls the common case.
+# --- finish.md Option 2, run AS WRITTEN. Every fenced command in steps 2-4 is
+# lifted out of the file and executed — the trunk-bookmark name read, the
+# preview of what the merge brings in, the rebase, the bookmark move and step
+# 4's check — so these scenarios check the prose rather than a hand-written
+# stand-in for it. `<target>` and
+# `<trunk-bookmark>` are filled in the way the model fills them in, the name
+# from the prose's own name read.
+o2=$(section "$FIN" '### Option 2' '### Option 3' \
+  | awk '/^[[:space:]]*```/{inb=!inb; next} inb' | sed -e 's/^[[:space:]]*//')
+o2_name=$(printf '%s\n' "$o2" | grep -E "^jj log -r 'trunk\(\)'" | head -1)
+o2_rebase=$(printf '%s\n' "$o2" | grep -E '^jj rebase' | head -1)
+o2_move=$(printf '%s\n' "$o2" | grep -E '^jj bookmark move' | head -1)
+# The preview (step 2b) and step 4's check are found by POSITION, the first
+# fenced command after their step's label, not by their text: a pattern
+# matching the right revset would turn a wrong revset into "missing" instead
+# of letting the scenarios below run it and fail on what it prints.
+o2_after() {
+  section "$FIN" '### Option 2' '### Option 3' \
+    | awk -v lbl="$1" '$0 ~ lbl {s=1} s&&/^[[:space:]]*```/{if(inb){exit}; inb=1; next} s&&inb' \
+    | sed -e 's/^[[:space:]]*//' | head -1
+}
+o2_brings=$(o2_after '^[[:space:]]*b[.] ')
+o2_check=$(o2_after '^4[.] ')
+for o2_part in "trunk-bookmark name read:$o2_name" "step-2b preview:$o2_brings" \
+               "jj rebase:$o2_rebase" "jj bookmark move:$o2_move" "step-4 check:$o2_check"; do
+  case "$o2_part" in
+    *:) bad "finish.md Option 2 has no fenced ${o2_part%:} command to run" ;;
+  esac
+done
+o2_read_name() {   # $1 repo — the trunk bookmark's name, read as the prose reads it
+  if [ -n "$o2_name" ]; then R "$1" bash -c "$o2_name" 2>/dev/null; else printf 'main\n'; fi
+}
+o2_cmd() { printf '%s' "$1" | sed -e "s/<target>/$2/g" -e "s/<trunk-bookmark>/$o2_bm/g"; }
+o2_id() { R "$1" jj log -r "$2" --no-graph -T 'change_id.short()' 2>/dev/null; }
+# LC_ALL=C: the CI macOS leg sorts case-insensitively (README.md after a.txt)
+o2_files() { R "$1" jj file list -r "$2" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }
+o2_origin() {   # $1 repo, $2 "colocated" or not: a file:// origin with `main` pushed
+  if [ "${2:-}" = colocated ]; then
+    R "$1" jj git init . >/dev/null 2>&1          # colocates by default (0.43+)
+  else
+    R "$1" jj git init . --no-colocate >/dev/null 2>&1
+  fi
+  ( cd "$1" && env -i PATH="$PATH" HOME="$1/home" TERM=dumb git init --bare --quiet origin.git )
+  R "$1" jj git remote add origin "$1/origin.git" >/dev/null 2>&1
+  printf 'base\n' > "$1/cwd/README.md"
+  R "$1" jj describe -m "Initial commit" >/dev/null 2>&1
+  R "$1" jj bookmark create main -r @ >/dev/null 2>&1
+  R "$1" jj git push --bookmark main >/dev/null 2>&1
+}
+
+# (A) The scenario Option 2 exists for: trunk moved since the work began (the
+# reason step 1 fetches), the work is a stack of two changes, and `@` is the
+# empty change `jj commit` leaves on top of the target — which Step 1 calls the
+# common case.
 #
 # What must hold afterwards is what a merge means: the trunk bookmark carries
 # EVERY change in the stack plus the upstream work, and the working copy still
 # sits on top of it. `jj rebase -r` failed both. It moves the target alone, so
 # the bookmark move left the bottom of the stack out of trunk, and it re-parents
 # the target's descendants onto the target's OLD parent, stranding `@` off trunk
-# with the merged files reading as missing on disk. Step 4's check
-# (`jj log -r <trunk-bookmark>`) printed a healthy-looking log either way.
-fr=$(new_repo)
-R "$fr" jj git init . --no-colocate >/dev/null 2>&1
-( cd "$fr" && env -i PATH="$PATH" HOME="$fr/home" TERM=dumb git init --bare --quiet origin.git )
-R "$fr" jj git remote add origin "$fr/origin.git" >/dev/null 2>&1
-printf 'base\n' > "$fr/cwd/README.md"
-R "$fr" jj describe -m "Initial commit" >/dev/null 2>&1
-R "$fr" jj bookmark create main -r @ >/dev/null 2>&1
-R "$fr" jj git push --bookmark main >/dev/null 2>&1
+# with the merged files reading as missing on disk.
+fr=$(new_repo); o2_origin "$fr"
 # Upstream's commit is made first and published LAST, so `@` never has to move:
 # an empty, undescribed `@` is discarded the moment you leave it, and editing
 # back to it then fails silently — the scenario would quietly stop having `@`
 # on top of the work at all.
 R "$fr" jj new main -m "Upstream work" >/dev/null 2>&1; printf 'up\n' > "$fr/cwd/up.txt"
-f_up=$(R "$fr" jj log -r @ --no-graph -T 'change_id.short()')
+f_up=$(o2_id "$fr" @)
 R "$fr" jj new main -m "A: first half" >/dev/null 2>&1;  printf 'a\n' > "$fr/cwd/a.txt"
 R "$fr" jj new -m "B: second half" >/dev/null 2>&1;      printf 'b\n' > "$fr/cwd/b.txt"
-f_target=$(R "$fr" jj log -r @ --no-graph -T 'change_id.short()')
+f_target=$(o2_id "$fr" @)
 R "$fr" jj new >/dev/null 2>&1                          # what `jj commit` leaves
-f_wc=$(R "$fr" jj log -r @ --no-graph -T 'change_id.short()')
+f_wc=$(o2_id "$fr" @)
 R "$fr" jj bookmark set main -r "$f_up" >/dev/null 2>&1
 R "$fr" jj git push --bookmark main >/dev/null 2>&1      # trunk has moved
-if [ "$(R "$fr" jj log -r "$f_target+" --no-graph -T 'change_id.short()')" != "$f_wc" ] \
-   || [ "$(R "$fr" jj log -r 'trunk()' --no-graph -T 'change_id.short()')" != "$f_up" ]; then
+if [ "$(o2_id "$fr" "$f_target+")" != "$f_wc" ] || [ "$(o2_id "$fr" 'trunk()')" != "$f_up" ]; then
   bad "scaffold: @ is not an empty child of the target, or trunk() did not move — Option 2 untested"
 fi
-
-f_rebase=$(section "$FIN" '### Option 2' '### Option 3' \
-  | awk '/^[[:space:]]*```/{inb=!inb; next} inb' | grep -E '^[[:space:]]*jj rebase' | head -1 \
-  | sed -e 's/^[[:space:]]*//' -e "s/<target>/$f_target/g")
-if [ -z "$f_rebase" ]; then
-  bad "finish.md Option 2 has no fenced 'jj rebase' step to run"
+o2_bm=$(o2_read_name "$fr")
+if [ -z "$o2_name" ]; then :
+elif [ "$o2_bm" = main ]; then
+  ok "finish.md Option 2's name read prints the trunk bookmark's bare name"
 else
-  R "$fr" bash -c "$f_rebase" >/dev/null 2>&1
-  R "$fr" jj bookmark move main --to "$f_target" >/dev/null 2>&1   # step 3
-  # LC_ALL=C: the CI macOS leg sorts case-insensitively (README.md after a.txt)
-  f_main=$(R "$fr" jj file list -r main 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
-  f_disk=$(cd "$fr/cwd" && ls a.txt b.txt up.txt 2>/dev/null | tr '\n' ' ')
-  if [ "$f_main" = "README.md a.txt b.txt up.txt " ] && [ "$f_disk" = "a.txt b.txt up.txt " ]; then
-    ok "finish.md Option 2 merges the whole stack into trunk and keeps @ on top ($f_rebase)"
+  bad "finish.md Option 2's name read printed '$o2_bm', want 'main'"
+fi
+if [ -n "$o2_brings" ]; then
+  f_brings=$(R "$fr" bash -c "$(o2_cmd "$o2_brings" "$f_target")" 2>/dev/null)
+  if printf '%s\n' "$f_brings" | grep -q 'A: first half' && printf '%s\n' "$f_brings" | grep -q 'B: second half'; then
+    ok "finish.md Option 2's preview lists every change in the stack"
   else
-    bad "finish.md Option 2 ('$f_rebase') left main with [$f_main] and the working copy with [$f_disk]; want every change in main and @ on top of it"
+    bad "finish.md Option 2's preview did not list both halves of the stack: $(printf '%s' "$f_brings" | tr '\n' '|')"
+  fi
+fi
+R "$fr" bash -c "$(o2_cmd "$o2_rebase" "$f_target")" >/dev/null 2>&1
+R "$fr" bash -c "$(o2_cmd "$o2_move" "$f_target")" >/dev/null 2>&1
+f_main=$(o2_files "$fr" main)
+f_disk=$(cd "$fr/cwd" && ls a.txt b.txt up.txt 2>/dev/null | tr '\n' ' ')
+if [ "$f_main" = "README.md a.txt b.txt up.txt " ] && [ "$f_disk" = "a.txt b.txt up.txt " ]; then
+  ok "finish.md Option 2 merges the whole stack into trunk and keeps @ on top"
+else
+  bad "finish.md Option 2 left main with [$f_main] and the working copy with [$f_disk]; want every change in main and @ on top of it"
+fi
+if [ -n "$o2_check" ]; then
+  f_check=$(R "$fr" bash -c "$(o2_cmd "$o2_check" "$f_target")" 2>/dev/null)
+  if [ "$f_check" = "$f_target" ]; then
+    ok "finish.md Option 2 step 4 prints the target's change ID after a real fast-forward"
+  else
+    bad "finish.md Option 2 step 4 printed '$f_check' after a real fast-forward, want '$f_target'"
+  fi
+fi
+
+# (B) The local trunk bookmark AHEAD of the remote: an earlier Option 2 merged
+# feat1 into it and nobody pushed (step 5: "Push only if the user asks"). The
+# next piece of work starts from trunk(), as the WorktreeCreate hook and Option
+# 1's `jj new trunk()` both start it, so it sits BESIDE feat1. trunk() is the
+# REMOTE bookmark and still names the old base; rebasing onto it and then
+# moving `main` to the target moved `main` sideways, and feat1 fell out of
+# trunk. jj 0.48 only warns about a backwards or sideways move and exits 0.
+# Measured 2026-12-15.
+br=$(new_repo); o2_origin "$br"
+R "$br" jj new main -m "feat1: merged locally, never pushed" >/dev/null 2>&1; printf 'f1\n' > "$br/cwd/f1.txt"
+R "$br" jj bookmark move main --to @ >/dev/null 2>&1
+R "$br" jj new 'trunk()' -m "feat2" >/dev/null 2>&1; printf 'f2\n' > "$br/cwd/f2.txt"
+b_target=$(o2_id "$br" @)
+R "$br" jj new >/dev/null 2>&1
+R "$br" jj git fetch >/dev/null 2>&1                                     # step 1
+if [ "$(o2_id "$br" 'trunk()')" = "$(o2_id "$br" main)" ] || [ "$(o2_files "$br" main)" != "README.md f1.txt " ]; then
+  bad "scaffold: local main is not ahead of trunk() with feat1 — Option 2's ahead case untested"
+fi
+o2_bm=$(o2_read_name "$br")
+if [ -z "$o2_name" ]; then :
+elif [ "$o2_bm" = main ]; then
+  ok "finish.md Option 2's name read prints the bare name with the local bookmark ahead of the remote"
+else
+  bad "finish.md Option 2's name read printed '$o2_bm' with the local bookmark ahead, want 'main'"
+fi
+R "$br" bash -c "$(o2_cmd "$o2_rebase" "$b_target")" >/dev/null 2>&1
+R "$br" bash -c "$(o2_cmd "$o2_move" "$b_target")" >/dev/null 2>&1
+b_main=$(o2_files "$br" main)
+if [ "$b_main" = "README.md f1.txt f2.txt " ]; then
+  ok "finish.md Option 2 keeps an earlier unpushed local merge in trunk (local bookmark ahead of trunk())"
+else
+  bad "finish.md Option 2 left main with [$b_main] when the local bookmark was ahead of trunk(); want README.md f1.txt f2.txt — the bookmark went sideways"
+fi
+# Still unpushed, the next piece of work starts on top of the merged bookmark.
+# Step 2b's preview must list that work alone: feat1 and feat2 are already in
+# trunk, though a preview against trunk() (the remote) would list them as new.
+if [ -n "$o2_brings" ]; then
+  R "$br" jj new main -m "feat3" >/dev/null 2>&1; printf 'f3\n' > "$br/cwd/f3.txt"
+  b3_target=$(o2_id "$br" @)
+  b_brings=$(R "$br" bash -c "$(o2_cmd "$o2_brings" "$b3_target")" 2>/dev/null)
+  if printf '%s\n' "$b_brings" | grep -q 'feat3' && ! printf '%s\n' "$b_brings" | grep -qE 'feat1|feat2'; then
+    ok "finish.md Option 2's preview lists the new work and not earlier merges already on the bookmark"
+  else
+    bad "finish.md Option 2's preview over an unpushed local merge printed: $(printf '%s' "$b_brings" | tr '\n' '|')"
+  fi
+fi
+
+# (C) The bookmark moved by someone else between the rebase and the move —
+# another workspace finishing its own Option 2. Step 3 must refuse rather than
+# move `main` sideways onto the target, and step 4's check must then print
+# nothing: the refused move still exits 0, so the check is the only signal.
+cr=$(new_repo); o2_origin "$cr"
+R "$cr" jj new main -m "work" >/dev/null 2>&1; printf 'w\n' > "$cr/cwd/w.txt"
+c_target=$(o2_id "$cr" @)
+R "$cr" jj new >/dev/null 2>&1
+o2_bm=$(o2_read_name "$cr")
+R "$cr" bash -c "$(o2_cmd "$o2_rebase" "$c_target")" >/dev/null 2>&1
+R "$cr" jj new main --no-edit -m "another workspace's merge" >/dev/null 2>&1
+c_other=$(o2_id "$cr" 'main+ ~ ::@')
+R "$cr" jj bookmark set main -r "$c_other" >/dev/null 2>&1
+if [ -z "$c_other" ] || [ "$(o2_id "$cr" main)" != "$c_other" ]; then
+  bad "scaffold: main was not moved to a sibling of the target — Option 2's concurrent case untested"
+fi
+R "$cr" bash -c "$(o2_cmd "$o2_move" "$c_target")" >/dev/null 2>&1
+if [ "$(o2_id "$cr" main)" = "$c_other" ]; then
+  ok "finish.md Option 2 step 3 refuses to move the trunk bookmark sideways"
+else
+  bad "finish.md Option 2 step 3 moved main off another workspace's merge and onto the target (sideways)"
+fi
+if [ -n "$o2_check" ]; then
+  c_check=$(R "$cr" bash -c "$(o2_cmd "$o2_check" "$c_target")" 2>/dev/null)
+  if [ -z "$c_check" ]; then
+    ok "finish.md Option 2 step 4 prints nothing when the bookmark never reached the target"
+  else
+    bad "finish.md Option 2 step 4 printed '$c_check' although main never reached the target"
+  fi
+fi
+
+# (D) Local and remote BOTH moved: an unpushed local merge, and someone else
+# pushed to the same bookmark, so step 1's fetch leaves `main` conflicted.
+# Rebasing onto trunk() — the remote side alone — succeeded and silently picked
+# a side. Naming a conflicted bookmark in a revset is an error, so with the
+# local bookmark as the destination Option 2 stops right there, work untouched.
+dr=$(new_repo); o2_origin "$dr"
+R "$dr" jj new main -m "feat1: merged locally, never pushed" >/dev/null 2>&1; printf 'f1\n' > "$dr/cwd/f1.txt"
+R "$dr" jj bookmark move main --to @ >/dev/null 2>&1
+R "$dr" jj new 'trunk()' -m "work" >/dev/null 2>&1; printf 'w\n' > "$dr/cwd/w.txt"
+d_target=$(o2_id "$dr" @); d_base=$(o2_id "$dr" @-)
+R "$dr" jj new >/dev/null 2>&1
+R "$dr" jj git clone --no-colocate "$dr/origin.git" "$dr/other" >/dev/null 2>&1
+R "$dr" jj -R "$dr/other" bookmark track main@origin >/dev/null 2>&1
+R "$dr" jj -R "$dr/other" new main -m "someone else's push" >/dev/null 2>&1
+printf 'o\n' > "$dr/other/o.txt"
+R "$dr" jj -R "$dr/other" bookmark move main --to @ >/dev/null 2>&1
+R "$dr" jj -R "$dr/other" git push --bookmark main >/dev/null 2>&1
+R "$dr" jj git fetch >/dev/null 2>&1                                     # step 1
+if R "$dr" jj log -r main --no-graph -T '' >/dev/null 2>&1; then
+  bad "scaffold: main is not conflicted after the fetch — Option 2's conflicted case untested"
+fi
+o2_bm=$(o2_read_name "$dr")
+if R "$dr" bash -c "$(o2_cmd "$o2_rebase" "$d_target")" >/dev/null 2>&1; then
+  bad "finish.md Option 2's rebase succeeded with the trunk bookmark conflicted — it picked a side silently"
+elif [ "$(o2_id "$dr" "$d_target-")" = "$d_base" ]; then
+  ok "finish.md Option 2's rebase errors on a conflicted trunk bookmark and leaves the work where it was"
+else
+  bad "finish.md Option 2's rebase failed on a conflicted trunk bookmark but still moved the work"
+fi
+
+# (F) A PR bookmark on trunk()'s commit — Option 1 pushed `feat0`, then main
+# was fast-forwarded to it and pushed. A name read over every remote bookmark
+# printed `feat0` before `main` (sorted by name), and running steps 2-4 with
+# `feat0` moved the PR bookmark and step 4 reported success. Only names that
+# trunk()'s own definition mentions may come back.
+if [ -n "$o2_name" ]; then
+  pr=$(new_repo); o2_origin "$pr"
+  R "$pr" jj bookmark create feat0 -r main >/dev/null 2>&1
+  R "$pr" jj git push --bookmark feat0 >/dev/null 2>&1
+  if [ "$(R "$pr" jj log -r 'trunk()' --no-graph -T 'remote_bookmarks.map(|b| b.name()).join(",")' 2>/dev/null)" != "feat0,main" ]; then
+    bad "scaffold: feat0@origin is not on trunk()'s commit beside main@origin — the PR-bookmark name read is untested"
+  elif [ "$(o2_read_name "$pr")" = main ]; then
+    ok "finish.md Option 2's name read leaves out a PR bookmark pushed to trunk()'s commit"
+  else
+    bad "finish.md Option 2's name read printed '$(o2_read_name "$pr" | tr '\n' '|')' with feat0@origin on trunk()'s commit, want 'main'"
+  fi
+fi
+
+# (G) No local trunk bookmark at all, only the remote one. The rebase must fail
+# (jj then hints at `main@origin` — following that hint is the original bug,
+# which is why the prose forbids it) and leave the work where it was.
+hr=$(new_repo); o2_origin "$hr"
+R "$hr" jj bookmark untrack main@origin >/dev/null 2>&1
+R "$hr" jj bookmark delete main >/dev/null 2>&1
+R "$hr" jj new 'trunk()' -m "work" >/dev/null 2>&1; printf 'w\n' > "$hr/cwd/w.txt"
+h_target=$(o2_id "$hr" @); h_base=$(o2_id "$hr" @-)
+R "$hr" jj new >/dev/null 2>&1
+if R "$hr" jj log -r main --no-graph -T '' >/dev/null 2>&1 || [ -z "$(o2_id "$hr" 'main@origin')" ]; then
+  bad "scaffold: a local main still exists, or main@origin is gone — the no-local-bookmark case is untested"
+fi
+o2_bm=main
+if R "$hr" bash -c "$(o2_cmd "$o2_rebase" "$h_target")" >/dev/null 2>&1; then
+  bad "finish.md Option 2's rebase succeeded with no local trunk bookmark"
+elif [ "$(o2_id "$hr" "$h_target-")" = "$h_base" ]; then
+  ok "finish.md Option 2's rebase errors with no local trunk bookmark and leaves the work where it was"
+else
+  bad "finish.md Option 2's rebase failed with no local trunk bookmark but still moved the work"
+fi
+
+# (H) The bookmark already PAST the target: another workspace built on this
+# work and merged first. Step 3 must not move the bookmark backwards, and step
+# 4 must report the work as in trunk. Checking `<trunk-bookmark> & <target>`
+# reported "the merge did not happen" here.
+ir=$(new_repo); o2_origin "$ir"
+R "$ir" jj new main -m "work" >/dev/null 2>&1; printf 'w\n' > "$ir/cwd/w.txt"
+i_target=$(o2_id "$ir" @)
+R "$ir" jj new >/dev/null 2>&1
+o2_bm=$(o2_read_name "$ir")
+R "$ir" bash -c "$(o2_cmd "$o2_rebase" "$i_target")" >/dev/null 2>&1
+R "$ir" jj new "$i_target" --no-edit -m "built on the work, merged elsewhere" >/dev/null 2>&1
+i_past=$(o2_id "$ir" "$i_target+ ~ ::@")
+R "$ir" jj bookmark set main -r "$i_past" >/dev/null 2>&1
+if [ -z "$i_past" ] || [ "$(o2_id "$ir" main)" != "$i_past" ]; then
+  bad "scaffold: main was not moved past the target — Option 2's already-merged case untested"
+fi
+R "$ir" bash -c "$(o2_cmd "$o2_move" "$i_target")" >/dev/null 2>&1
+if [ "$(o2_id "$ir" main)" = "$i_past" ]; then
+  ok "finish.md Option 2 step 3 never moves the trunk bookmark backwards"
+else
+  bad "finish.md Option 2 step 3 moved main backwards from a merge built on the target"
+fi
+if [ -n "$o2_check" ]; then
+  i_check=$(R "$ir" bash -c "$(o2_cmd "$o2_check" "$i_target")" 2>/dev/null)
+  if [ "$i_check" = "$i_target" ]; then
+    ok "finish.md Option 2 step 4 reports the work as in trunk when the bookmark is past the target"
+  else
+    bad "finish.md Option 2 step 4 printed '$i_check' with the bookmark past the target, want '$i_target'"
+  fi
+fi
+
+# (E) The name read in a COLOCATED repo, where trunk()'s commit also carries
+# `main@git`: a template over every remote bookmark printed `main` twice.
+if [ -n "$o2_name" ]; then
+  gr=$(new_repo); o2_origin "$gr" colocated
+  if [ ! -d "$gr/cwd/.git" ]; then
+    bad "scaffold: jj git init did not colocate — the colocated name read is untested"
+  elif [ "$(o2_read_name "$gr")" = main ]; then
+    ok "finish.md Option 2's name read prints one bare name in a colocated repo"
+  else
+    bad "finish.md Option 2's name read printed '$(o2_read_name "$gr" | tr '\n' '|')' in a colocated repo, want 'main'"
   fi
 fi
 
