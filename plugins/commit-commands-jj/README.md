@@ -489,7 +489,7 @@ Cleans up stale local bookmarks and workspaces (replaces `/clean_gone` from the 
 
 **What it does:**
 1. Fetches latest remote state with `jj git fetch` — which is also the entire bookmark cleanup, since fetch drops the local bookmark whose remote counterpart was deleted
-2. Lists workspaces to find stale ones
+2. Lists workspaces and checks each recorded root on disk (`ls -d`) to find stale ones — since jj 0.46 the listing shows a deleted workspace's path as if it were live
 3. Forgets stale workspaces with `jj workspace forget`
 
 **Usage:**

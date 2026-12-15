@@ -105,6 +105,83 @@ else
   ok "clean_stale.md prescribes no redundant 'jj bookmark delete' (#132)"
 fi
 
+# --- clean_stale.md step 2: staleness comes from the filesystem, not a template.
+# jj 0.44 rendered `self.root()` EMPTY for a workspace whose directory was gone,
+# and the command keyed on that: `if(self.root(), "live", "STALE")`. Since 0.46
+# (`jj workspace list` "no longer omits unreachable paths") it renders the
+# recorded path either way, exit 0, no warning — so that template read every
+# deleted workspace as live and the command found nothing to clean. FsPath has
+# no existence method; `ls -d` on the root is the check the prose now prescribes.
+# A colocated repo (the `jj git init` default) because that is what users have,
+# and it carries the Git-worktree claim below.
+cs=$(new_repo)
+R "$cs" jj git init . >/dev/null 2>&1
+printf 'x\n' > "$cs/cwd/f"
+R "$cs" jj describe -m seed >/dev/null 2>&1
+R "$cs" jj workspace add "$cs/gone" --name gone -r @ >/dev/null 2>&1
+cs_gitlink=no; [ -f "$cs/gone/.git" ] && cs_gitlink=yes
+rm -rf "$cs/gone"
+cs_roots() { R "$cs" jj workspace list --ignore-working-copy --no-pager -T 'self.name() ++ "\t" ++ self.root() ++ "\n"'; }
+cs_root=$(cs_roots | awk -F'\t' '$1 == "gone" { print $2 }')
+if [ -z "$cs_root" ]; then
+  bad "jj renders an EMPTY root for a deleted workspace again — clean_stale.md step 2's 'no template can tell' is stale"
+else
+  ok "jj renders a deleted workspace's recorded root, so no template can detect staleness (clean_stale.md step 2)"
+fi
+if [ -n "$cs_root" ] && ! ls -d -- "$cs_root" >/dev/null 2>&1; then
+  ok "ls -d reports the deleted workspace's recorded root as missing (the step-2 instrument works)"
+else
+  bad "ls -d did not report the deleted workspace's root '$cs_root' as missing"
+fi
+if grep -q 'if(self.root()' "$CMDS/clean_stale.md"; then
+  bad "clean_stale.md keys staleness on self.root() again — a deleted workspace renders as live since jj 0.46"
+else
+  ok "clean_stale.md does not key staleness on self.root()"
+fi
+
+# --- clean_stale.md step 3: forgetting a deleted workspace in a colocated repo
+# leaves Git's worktree registration behind. jj 0.46+ backs each workspace with
+# a Git worktree and unlinks it only while the directory still exists (jj
+# lib/src/git.rs unlink_worktree), so a new workspace at that exact path fails.
+if [ "$cs_gitlink" = no ]; then
+  ok "SKIPPED Git-registration claim: this jj does not back workspaces with Git worktrees"
+else
+  R "$cs" jj workspace forget gone >/dev/null 2>&1
+  if R "$cs" jj workspace add "$cs/gone" --name gone2 -r @ >/dev/null 2>&1; then
+    bad "re-adding at a forgotten deleted workspace's path now works — clean_stale.md's Git-registration note is stale"
+  else
+    ok "after forgetting a deleted colocated workspace, a new one at its path fails (clean_stale.md step 3 note)"
+  fi
+fi
+
+# --- clean_stale.md: a workspace MOVED by hand keeps its old recorded root,
+# even after jj runs inside it at the new path — so step 2 reads it as stale.
+R "$cs" jj workspace add "$cs/before" --name moved -r @ >/dev/null 2>&1
+mv "$cs/before" "$cs/after"
+( cd "$cs/after" && env -i PATH="$PATH" HOME="$cs/home" XDG_CONFIG_HOME="$cs/home/.config" \
+    TERM=dumb jj status >/dev/null 2>&1 )
+cs_moved=$(cs_roots | awk -F'\t' '$1 == "moved" { print $2 }')
+case "$cs_moved" in
+  */before) ok "a moved workspace keeps its old recorded root (clean_stale.md's moved-workspace caveat)" ;;
+  *) bad "a moved workspace's root now reads '$cs_moved' — clean_stale.md's moved-workspace caveat is stale" ;;
+esac
+
+# --- clean_stale.md step 3 / report: one `jj workspace forget a b` is one
+# operation, so ONE `jj undo` restores both registrations, recorded roots
+# included (jj 0.46 fixed undo dropping the path). Forgetting one at a time
+# would need an undo per workspace — the reason step 3 is a single command.
+R "$cs" jj workspace add "$cs/u1" --name u1 -r @ >/dev/null 2>&1
+R "$cs" jj workspace add "$cs/u2" --name u2 -r @ >/dev/null 2>&1
+rm -rf "$cs/u1" "$cs/u2"
+R "$cs" jj workspace forget u1 u2 >/dev/null 2>&1
+R "$cs" jj undo >/dev/null 2>&1
+# Suffix match: macOS may record /private/var/... where $TMPDIR says /var/...
+cs_u=$(cs_roots | awk -F'\t' '$1 == "u1" || $1 == "u2" { print $1 "=" $2 }' | tr '\n' ' ')
+case "$cs_u" in
+  *"u1="*"/u1 "*"u2="*"/u2 "*) ok "one jj undo restores both workspaces a single forget removed, roots intact (clean_stale.md report)" ;;
+  *) bad "one jj undo after 'jj workspace forget u1 u2' left: '$cs_u' — clean_stale.md's undo line is stale" ;;
+esac
+
 # --- finish.md Option 4 (#135). The gate that demanded a typed 'discard' fired
 # 2 of 13 measured runs; the prose now promises the thing that fired 3/3 —
 # capture an op id, abandon, hand back `jj op restore <id>`. Two claims ride on
