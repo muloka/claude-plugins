@@ -185,7 +185,8 @@ this step: there is no guard there.
    finished thread — jj abandons main's previous `@` only if it was empty and
    undescribed; parked non-empty work stays as its own change, report it.
    Option 2 moves nothing: main's `@` is untouched, and the end state is the
-   target rebased onto trunk with the trunk bookmark moved. Option 4's
+   target rebased onto the local trunk bookmark, with that bookmark
+   fast-forwarded to it. Option 4's
    restore point is captured in its own step 1, from main — valid, because
    step 1 above already snapshotted the workspace's bytes as a prior
    operation.
@@ -371,36 +372,87 @@ rewrites nothing that is shared:
    jj git fetch
    ```
 
-2. Rebase the work onto trunk:
-   ```bash
-   jj rebase -b <target> -d 'trunk()'
-   ```
-   `-b` (branch), not `-r`. `-r` moves the target alone: the changes beneath
-   it stay on the old trunk, so step 3's bookmark move leaves them out of the
-   merge, and the target's descendants, `@` included, are re-parented onto the
-   target's old parent, off trunk entirely. `-b` moves every change between
-   trunk and the target, and their descendants come along.
-   The ancestor concern from Option 1 applies here too: moving the bookmark
-   to the target brings every ancestor with it, so if the ancestor check
-   shows unrelated changes between trunk and the target, surface them first.
+2. Rebase the work onto the **local** trunk bookmark.
 
-3. Fast-forward the trunk bookmark (read its name — usually `main` — from
-   `jj log -r 'trunk()' --no-graph -T 'bookmarks'` before the move):
-   ```bash
-   jj bookmark move <trunk-bookmark> --to <target>
-   ```
+   a. Read the bookmark's name (usually `main`):
+      ```bash
+      jj log -r 'trunk()' --no-graph -T 'remote_bookmarks.filter(|b| b.remote() != "git" && (config("revset-aliases.\"trunk()\"").as_string().contains(b.name() ++ "@") || config("revset-aliases.\"trunk()\"").as_string().contains("\"" ++ b.name() ++ "\""))).map(|b| b.name()).join("\n") ++ "\n"'
+      ```
+      It prints the remote bookmarks on `trunk()`'s commit that `trunk()`'s
+      own definition names, so a PR bookmark pushed to the same commit is
+      left out. The same name printed once per remote is one name. If it
+      prints nothing, or two different names, stop and ask the user which
+      bookmark is trunk. Never pick one from a list.
 
-4. Verify against the **local bookmark, not `trunk()`**:
-   ```bash
-   jj log -r <trunk-bookmark> --limit 3 --no-graph
-   ```
-   `trunk()` keeps resolving to the *remote* bookmark (`main@origin`) until a
-   push happens, so it still shows the pre-merge state on a successful local
-   merge — checking it here reports a false failure.
+   b. See what the merge brings in, before anything moves:
+      ```bash
+      jj log -r '<trunk-bookmark>..<target>' --no-graph
+      ```
+      Moving the bookmark to the target brings every one of these changes
+      with it. If any of them besides the target is not part of this work,
+      surface it and ask before going on (Option 1's ancestor concern).
+      Earlier merges already on the local bookmark are not listed: they are
+      already in trunk.
 
-5. Report that the merge is local only: the remote is unchanged until
-   `jj git push --bookmark <trunk-bookmark>` (measured: the push is a clean
-   `[move forward ...]`, no force needed). Push only if the user asks.
+   c. Rebase:
+      ```bash
+      jj rebase -b <target> -d <trunk-bookmark>
+      ```
+      Not `-d 'trunk()'`. `trunk()` is the *remote* bookmark (`main@origin`),
+      and the local one can be ahead of it: an earlier Option 2 whose merge
+      was never pushed. Rebasing onto `trunk()` puts the work beside those
+      merges, and step 3 would then take them out of trunk.
+
+      If the rebase fails for any reason, stop and report the error. Never
+      retry it against `trunk()` or `<trunk-bookmark>@origin`, even when
+      jj's hint suggests the remote bookmark: that is the sideways merge this
+      step exists to prevent. The two failures to expect:
+      - ``Name `<trunk-bookmark>` is conflicted``: the local and remote
+        bookmarks both moved since the last fetch. Report the commits the
+        error lists; choosing a side is the user's call.
+      - ``Revision `<trunk-bookmark>` doesn't exist``: there is no local
+        bookmark, only the remote one.
+
+      `-b` (branch), not `-r`. `-r` moves the target alone: the changes
+      beneath it stay on the old trunk, so step 3's bookmark move leaves them
+      out of the merge, and the target's descendants, `@` included, are
+      re-parented onto the target's old parent, off trunk entirely. `-b`
+      moves every change between trunk and the target, and their descendants
+      come along.
+
+3. Fast-forward the trunk bookmark, and only fast-forward it:
+   ```bash
+   jj bookmark move <trunk-bookmark> --from '<trunk-bookmark> & ::<target>' --to <target>
+   ```
+   Since jj 0.48 a plain `jj bookmark move` also moves a bookmark backwards or
+   sideways, printing only `Warning: Moving bookmarks backwards or sideways`
+   and exiting 0, and whatever sat at the old position silently leaves trunk.
+   `--from` restricts the move to a bookmark that sits on an ancestor of the
+   target. When it moves nothing, it prints `No bookmarks to update.` and
+   *still exits 0*. That happens when the bookmark is already on the target,
+   or when something moved it after step 2 (another workspace's merge). Step 4
+   tells the two apart. Never retry it as a plain move.
+
+4. Verify that the work is in trunk:
+   ```bash
+   jj log -r '<target> & ::<trunk-bookmark>' --no-graph -T 'change_id.short() ++ "\n"'
+   ```
+   It must print the target's change ID. Normally the bookmark now sits on
+   the target. It can also be past it, when another merge was built on this
+   one, and the work is in trunk either way. Empty output means the merge did
+   not happen. Report where `<trunk-bookmark>` points now
+   (`jj log -r <trunk-bookmark> --limit 3`) and stop. Do not check `trunk()`
+   instead. It keeps resolving to the *remote* bookmark until a push, so it
+   shows the pre-merge state even after a successful local merge.
+
+5. Report that the merge is local only, with what a push would publish.
+   Earlier unpushed merges on the bookmark go out with this one:
+   ```bash
+   jj log -r 'trunk()..<trunk-bookmark>' --no-graph
+   ```
+   The remote is unchanged until `jj git push --bookmark <trunk-bookmark>`
+   (measured: the push is a clean `[move forward ...]`, no force needed).
+   Push only if the user asks.
 
 6. Then: Workspace cleanup (Step 5).
 
