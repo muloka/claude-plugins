@@ -1,6 +1,6 @@
 ---
 description: List all jj workspaces with JSON output
-allowed-tools: Bash(jj:*), Bash(jq:*)
+allowed-tools: Bash(jj:*), Bash(jq:*), Bash(ls -d:*)
 ---
 
 **CRITICAL: This is a jj (Jujutsu) plugin. You MUST NOT use ANY raw git commands. Use jj equivalents instead (e.g. `jj log`, `jj status`, `jj diff`). The only exceptions are `jj git` subcommands (e.g. `jj git push`) and the `gh` CLI for GitHub operations.**
@@ -8,7 +8,8 @@ allowed-tools: Bash(jj:*), Bash(jq:*)
 ## Context
 
 - Active workspaces (JSON): !`jj workspace list --ignore-working-copy --no-pager -T 'json(self) ++ "\n"'`
-- Workspace roots: !`jj workspace list --ignore-working-copy --no-pager -T 'self.name() ++ ": " ++ self.root() ++ "\n"'`
+- Workspace roots (RECORDED — not proof the directory exists): !`jj workspace list --ignore-working-copy --no-pager -T 'self.name() ++ ": " ++ self.root() ++ "\n"'`
+- Current workspace: !`jj workspace list --ignore-working-copy --no-pager -T 'if(self.target().current_working_copy(), self.name() ++ "\n", "")'`
 - Live Claude Code sessions on this machine (name, status, cwd): !`jq -r '[.name,.status,.cwd]|@tsv' ~/.claude/sessions/*.json 2>/dev/null`
 
 ## Your Task
@@ -53,10 +54,26 @@ session was seen just now", never "safe to disturb".
 
 ### Stale workspaces
 
-If a root shows an `<Error: Failed to resolve workspace root: ...>` entry, the
-recorded directory no longer exists (moved or deleted) — flag that workspace
-as stale and suggest `jj workspace forget <name>` (or `/clean_stale`). A stale
-workspace has no resolvable root, so it will also show as unoccupied; that is
-correct, since nothing can run in a directory that is gone.
+The roots list cannot show which workspaces are stale. It renders each
+workspace's *recorded* path whether or not the directory still exists — exit 0,
+no warning (jj 0.46+; older jj rendered an error or nothing, which this
+section used to wait for). So check the directories in one command, over every
+root except `default` and the current workspace:
 
-If there are multiple workspaces, note which ones may be stale (no recent description or activity).
+```bash
+ls -d -- <root> <root> ...
+```
+
+A root `ls` reports as missing (`No such file or directory`) is a **stale**
+workspace: flag it and suggest `/clean_stale`, which forgets them all at once
+(or `jj workspace forget <name>` from the main checkout). An empty root has no
+recorded path; say it cannot be checked. A workspace the user **moved** by hand
+also reads as stale — jj never updates a recorded root — so name the path, and
+say so. Nothing can run in a directory that is gone, so a stale workspace also
+shows as unoccupied; that is correct.
+
+Never suggest forgetting `default` or the current workspace.
+
+Separately, and only as a judgment call: note any live workspace that looks
+idle (no recent description or activity). That is not staleness; do not
+suggest forgetting it.
