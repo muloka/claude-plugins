@@ -236,6 +236,22 @@ if bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null 2>&1; then bad "malform
 [ "$(cat "$P/.claude/settings.local.json")" = "$RAW_BEFORE" ] && ok "malformed: file untouched" || bad "malformed" "file was clobbered"
 [ ! -d "$P/.claude/hooks" ] && ok "malformed: no side effects (hooks/ not created)" || bad "malformed" ".claude/hooks created before abort"
 
+# ---- Case 6b: valid JSON that is not an object -> abort before any write ----
+# `jq empty` accepts [] and null, so the merge failed only AFTER the hook
+# scripts were copied. Each body must be refused with nothing on disk changed.
+for mode in "--local:.claude/settings.local.json" "tracked:.claude/settings.json"; do
+  flag=${mode%%:*}; rel=${mode#*:}; [ "$flag" = tracked ] && flag=""
+  for body in '[]' 'null' '"s"' '42' ''; do
+    P=$(newproj); mkdir -p "$P/.claude"
+    printf '%s' "$body" > "$P/$rel"
+    BEFORE=$(cat "$P/$rel")
+    label="non-object ${rel##*/} '$body'"
+    if bash "$INSTALL" $flag "$PLUG" "$P" >/dev/null 2>&1; then bad "$label" "exited 0"; else ok "$label: non-zero exit"; fi
+    [ "$(cat "$P/$rel")" = "$BEFORE" ] && ok "$label: file untouched" || bad "$label" "file was clobbered"
+    [ ! -d "$P/.claude/hooks" ] && ok "$label: no side effects" || bad "$label" ".claude/hooks created before abort"
+  done
+done
+
 # ---- Case 7: user hook co-located in same entry survives (hook granularity) ----
 P=$(newproj); mkdir -p "$P/.claude"
 cat > "$P/.claude/settings.local.json" <<JSON

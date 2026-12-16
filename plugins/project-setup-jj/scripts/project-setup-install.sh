@@ -84,8 +84,8 @@ RETIRED_SCRIPTS="require-jj-new.sh"
 # nothing on disk — not just leaving the settings file itself unchanged.)
 read_json_or_die() {
   if [ -f "$1" ]; then
-    if ! jq empty "$1" >/dev/null 2>&1; then
-      echo "ERROR: $1 exists but is not valid JSON; refusing to overwrite." >&2
+    if ! jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+      echo "ERROR: $1 exists but is not a JSON object; refusing to overwrite." >&2
       exit 1
     fi
     cat "$1"
