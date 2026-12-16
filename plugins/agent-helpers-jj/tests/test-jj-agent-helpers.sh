@@ -107,6 +107,42 @@ for arm in shipped with-the-flag; do
   fi
 done
 
+# ...but a restore point is a WHOLE-REPO rewind. The operation log is shared by
+# every workspace of a repo, so `jj op restore <checkpoint>` also takes away
+# whatever another workspace did after the checkpoint (measured 2026-12-15 on
+# 0.48, where that workspace's next update-stale then deleted its files from
+# disk). The docs therefore say: restore only when nothing from another
+# workspace has run since, otherwise revert the destructive operation itself.
+# Two arms, because the advice IS the difference between them.
+for arm in restore revert; do
+  ( cd "$WORK" && rm -rf mw mw-b && jj git init mw >/dev/null 2>&1 && cd mw \
+    && jj describe -m base >/dev/null 2>&1 \
+    && jj new >/dev/null 2>&1 \
+    && jj workspace add ../mw-b --name b >/dev/null 2>&1 \
+    && printf 'spike\n' > spike.txt \
+    && jj describe -m spike >/dev/null 2>&1 \
+    && cp_id="$(jjcheckpoint)" \
+    && jj abandon @ >/dev/null 2>&1 \
+    && ab_id="$(jj op log -n1 --no-graph -T 'id.short()')" \
+    && ( cd ../mw-b && printf 'b\n' > b.txt && jj describe -m "B: later work" >/dev/null 2>&1 \
+         && jj bookmark create b-feat -r @ >/dev/null 2>&1 ) \
+    && if [ "$arm" = restore ]; then jj op restore "$cp_id" >/dev/null 2>&1
+       else jj op revert "$ab_id" >/dev/null 2>&1; fi \
+    && printf 'spike=%s b=%s\n' \
+         "$(jj log -r 'description(substring:"spike")' --no-graph -T '"yes"' 2>/dev/null)" \
+         "$(jj log -r 'b-feat' --no-graph -T '"yes"' 2>/dev/null || echo no)" ) > "$WORK/mw.out" 2>&1
+  mw="$(cat "$WORK/mw.out")"
+  if [ "$arm" = restore ]; then
+    [ "$mw" = "spike=yes b=no" ] \
+      && ok "restoring a checkpoint brings the work back but rewinds another workspace's later commit (why the docs say check jj op log first)" \
+      || bad "jjcheckpoint docs" "restore gave '$mw', want 'spike=yes b=no' — the multi-workspace warning is stale or the fixture broke"
+  else
+    [ "$mw" = "spike=yes b=yes" ] \
+      && ok "reverting the destructive operation brings the work back and keeps another workspace's later commit" \
+      || bad "jjcheckpoint docs" "revert gave '$mw', want 'spike=yes b=yes' — the docs' alternative to restore is wrong"
+  fi
+done
+
 # defense in depth: the flag is present for the query helpers, and absent from
 # jjcheckpoint. A blanket grep would pass if the flag crept back onto it.
 if grep -q -- 'jjctx() {.*--ignore-working-copy' "$HELPERS"; then ok "jjctx carries --ignore-working-copy"; else bad "flag" "missing from jjctx"; fi

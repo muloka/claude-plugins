@@ -19,7 +19,7 @@ All jj output commands (`jj log`, `jj diff`, `jj bookmark list`, `jj op log`, `j
 | Plugin | Description | Commands | Agents |
 |--------|-------------|:--------:|:------:|
 | **project-setup-jj** | Bootstrap jj workflow enforcement with `/project-setup` | 1 | — |
-| **workspace-jj** | Worktree isolation for jj repos via `jj workspace` hooks | 2 | — |
+| **workspace-jj** | Worktree isolation for jj repos via `jj workspace` hooks | 1 | — |
 | **commit-commands-jj** | jj commit workflows — commit, push, PR creation, and more | 16 | — |
 | **peer-review-jj** | Unified change review — generalist-first with emergent specialists | 1 | 1 |
 | **rust-quality** | Rust code-quality specialist for peer-review-jj | — | — |
@@ -188,7 +188,7 @@ This repo started as a fork of Anthropic's [claude-plugins-official](https://git
 
 **Phase 1: jj translations** — Replaced Anthropic's git-based plugins (`commit-commands`, `code-review`, `feature-dev`, `pr-review-toolkit`) with jj-native equivalents. Same capabilities, different VCS.
 
-**Phase 2: jj-native capabilities** — Built features that leverage jj's model in ways git can't easily support. Lightweight workspaces for parallel subagent isolation (fan-flames), first-class conflicts for multi-workspace merging, automatic working-copy snapshots eliminating the commit/stage ceremony, and operation-log-based undo for safe experimentation. These aren't ports of git workflows — they're new patterns that emerge from jj's architecture.
+**Phase 2: jj-native capabilities** — Built features that leverage jj's model in ways git can't easily support. Lightweight workspaces for parallel subagent isolation (the fan-flames orchestrator, later kaisen, since retired), first-class conflicts for multi-workspace merging, automatic working-copy snapshots eliminating the commit/stage ceremony, and operation-log-based undo for safe experimentation. These aren't ports of git workflows — they're new patterns that emerge from jj's architecture.
 
 | Category | This repo | Anthropic original |
 |----------|-----------|-------------------|
@@ -201,7 +201,7 @@ This repo started as a fork of Anthropic's [claude-plugins-official](https://git
 
 **Removed from original:** `code-review`, `commit-commands`, `feature-dev`, `pr-review-toolkit` — replaced by jj-native equivalents above.
 
-**Net new (no upstream equivalent):** `workspace-jj`, `project-setup-jj`, the raw-git wall, kaisen skill.
+**Net new (no upstream equivalent):** `workspace-jj`, `project-setup-jj`, the raw-git wall.
 
 ## License
 

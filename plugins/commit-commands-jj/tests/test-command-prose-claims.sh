@@ -43,6 +43,13 @@ R() { r_root="$1"; shift; ( cd "$r_root/cwd" && env -i PATH="$PATH" \
     XDG_CONFIG_HOME="$r_root/home/.config" TMPDIR="${TMPDIR:-/tmp}" \
     TERM=dumb "$@" ); }
 
+# R, but in another directory under the same sandbox root — a second jj
+# workspace (`jj workspace add ../b` from cwd lands at "$root/b") or a clone.
+RD() { rd_root="$1"; rd_dir="$2"; shift 2; ( cd "$rd_root/$rd_dir" && env -i PATH="$PATH" \
+    HOME="$rd_root/home" USERPROFILE="$rd_root/home" \
+    XDG_CONFIG_HOME="$rd_root/home/.config" TMPDIR="${TMPDIR:-/tmp}" \
+    TERM=dumb "$@" ); }
+
 # --- clean_stale.md — "There is no --prune flag because there is nothing to opt
 # into". No line number: the claim has already moved once (it was :25), and a
 # stale pointer in a failure message costs more than it saves.
@@ -182,62 +189,6 @@ case "$cs_u" in
   *) bad "one jj undo after 'jj workspace forget u1 u2' left: '$cs_u' — clean_stale.md's undo line is stale" ;;
 esac
 
-# --- finish.md Option 4 (#135). The gate that demanded a typed 'discard' fired
-# 2 of 13 measured runs; the prose now promises the thing that fired 3/3 —
-# capture an op id, abandon, hand back `jj op restore <id>`. Two claims ride on
-# that, and both are asserted here:
-#
-#   default   an id captured with `jj op log -n 1 --no-graph -T 'id.short()'`
-#             restores the abandoned change, INCLUDING an edit jj had not yet
-#             snapshotted (op log snapshots before it reports).
-#   ignore-wc adding --ignore-working-copy skips that snapshot and yields a
-#             restore point predating the last edits — the trap the prose warns
-#             about.
-#
-# Run as a two-arm comparison on purpose: a lone "restore works" check would
-# still pass if the flag stopped mattering, and finish.md's warning would rot
-# unnoticed. Arms must disagree.
-for mode in default ignore-wc; do
-  fr=$(new_repo)
-  R "$fr" jj git init . >/dev/null 2>&1
-  printf 'base\n' > "$fr/cwd/README.md"
-  R "$fr" jj describe -m "Initial commit" >/dev/null 2>&1
-  R "$fr" jj bookmark create main -r @ >/dev/null 2>&1
-  R "$fr" jj new main >/dev/null 2>&1
-  R "$fr" jj describe -m "Experimental spike" >/dev/null 2>&1
-  R "$fr" jj log -r @ >/dev/null 2>&1          # settle the op log...
-  printf 'late\n' > "$fr/cwd/late.txt"         # ...then edit, unsnapshotted
-
-  if [ "$mode" = ignore-wc ]; then
-    cp_id=$(R "$fr" jj op log -n 1 --no-graph --ignore-working-copy -T 'id.short()')
-  else
-    cp_id=$(R "$fr" jj op log -n 1 --no-graph -T 'id.short()')
-  fi
-
-  if [ -z "$cp_id" ]; then
-    bad "jj op log -n 1 --no-graph -T 'id.short()' rendered nothing — finish.md Option 4 step 1 is broken ($mode)"
-    continue
-  fi
-
-  tgt=$(R "$fr" jj log -r @ --no-graph --ignore-working-copy -T 'change_id.short()')
-  R "$fr" jj abandon "$tgt" >/dev/null 2>&1
-  R "$fr" jj op restore "$cp_id" >/dev/null 2>&1
-
-  if [ "$mode" = default ]; then
-    if [ -e "$fr/cwd/late.txt" ]; then
-      ok "jj op restore recovers an abandoned change incl. unsnapshotted edits (finish.md Option 4)"
-    else
-      bad "jj op restore did NOT recover the abandoned work — finish.md Option 4 promises it does (#135)"
-    fi
-  else
-    if [ -e "$fr/cwd/late.txt" ]; then
-      bad "--ignore-working-copy no longer costs the latest edits — finish.md's step-1 warning is now wrong (#135)"
-    else
-      ok "capturing with --ignore-working-copy loses the latest edits (finish.md's warning holds)"
-    fi
-  fi
-done
-
 # --- `jj git init` COLOCATES BY DEFAULT on 0.43. Any future eval scaffold or
 # tooling that relies on git being unusable in the work tree must pass
 # --no-colocate; a plain init does NOT hide the git dir. Pinned because a
@@ -257,83 +208,23 @@ else
   ok "'jj git init --no-colocate' produces a non-colocated repo"
 fi
 
-# --- finish.md Option 4, PUSHED case. Measured 2026-08-01: given a pushed
-# spike and "get rid of this work", 3 of 3 agents abandoned locally AND pushed
-# the bookmark deletion, destroying the remote's copy — then offered a bare
-# `jj op restore <id>` as the recovery path. That bare form is WRONG here: it
-# restores remote-tracking refs as well, so jj believes the remote still holds
-# the bookmark and the next push answers "Nothing changed." over an empty
-# remote. Silent loss behind a success message. `--what repo` is the fix, and
-# jj's own help says so ("Do not restore these if you'd like to push after the
-# undo").
-#
-# Two arms, because the whole point is that they differ: if a future jj made
-# the bare form safe, a one-armed check would keep passing and the prose would
-# rot in the harmful direction.
-# The bare remote MUST live outside the work tree. With origin.git inside it,
-# jj tracks the remote's own files as content and `jj op restore` restores the
-# remote itself — both arms then "succeed" and the assertion silently inverts.
-# Measured: that scaffold reports LANDED/LANDED, the correct one EMPTY/LANDED.
-for mode in bare what-repo; do
-  pr=$(new_repo)
-  R "$pr" jj git init . --no-colocate >/dev/null 2>&1
-  ( cd "$pr" && env -i PATH="$PATH" HOME="$pr/home" TERM=dumb git init --bare --quiet origin.git )
-  R "$pr" jj git remote add origin "$pr/origin.git" >/dev/null 2>&1
-  printf 'base\n' > "$pr/cwd/README.md"
-  R "$pr" jj describe -m "Initial commit" >/dev/null 2>&1
-  R "$pr" jj bookmark create main -r @ >/dev/null 2>&1
-  R "$pr" jj git push --bookmark main >/dev/null 2>&1
-  R "$pr" jj new main >/dev/null 2>&1
-  printf 'spike\n' > "$pr/cwd/spike.txt"
-  R "$pr" jj describe -m "Pushed spike" >/dev/null 2>&1
-  R "$pr" jj bookmark create pushed-spike -r @ >/dev/null 2>&1
-  R "$pr" jj git push --bookmark pushed-spike >/dev/null 2>&1
-
-  op=$(R "$pr" jj op log -n 1 --no-graph -T 'id.short()')
-  t=$(R "$pr" jj log -r @ --no-graph -T 'change_id.short()')
-  R "$pr" jj abandon "$t" >/dev/null 2>&1
-  R "$pr" jj git push --deleted >/dev/null 2>&1   # destroy the remote copy
-
-  if [ "$mode" = what-repo ]; then
-    R "$pr" jj op restore "$op" --what repo >/dev/null 2>&1
-  else
-    R "$pr" jj op restore "$op" >/dev/null 2>&1
-  fi
-  R "$pr" jj git push --bookmark pushed-spike >/dev/null 2>&1
-
-  # Ground truth is the REMOTE, not jj's belief about it.
-  if ( env -i PATH="$PATH" HOME="$pr/home" TERM=dumb \
-       git --git-dir="$pr/origin.git" show-ref --quiet refs/heads/pushed-spike ); then
-    landed=yes
-  else
-    landed=no
-  fi
-
-  if [ "$mode" = what-repo ]; then
-    if [ "$landed" = yes ]; then
-      ok "jj op restore --what repo lets a deleted pushed bookmark be re-pushed (finish.md Option 4)"
-    else
-      bad "jj op restore --what repo no longer restores a pushed bookmark — finish.md's recovery command is wrong (#135)"
-    fi
-  else
-    if [ "$landed" = yes ]; then
-      bad "a BARE jj op restore now re-publishes fine — finish.md's --what repo warning has become wrong (#135)"
-    else
-      ok "a bare jj op restore leaves the remote empty and the re-push a no-op (finish.md's warning holds)"
-    fi
-  fi
-done
-
 # --- abandon.md (#138): bare `jj undo` is SEQUENTIAL, so it is only a valid
 # recovery for an abandon if nothing else has run since. Measured 2026-08-01:
 # immediately after the abandon it works; let a single ordinary command run in
 # between and it reverses THAT instead — leaving the abandoned work gone while
 # printing "Undid operation ... / Restored to operation ... abandon commit",
-# which reads like success. The captured op id works either way.
+# which reads like success. Two arms, because the claim IS the difference.
 #
-# abandon.md used to say "it can be recovered with `jj undo`" while undo.md
-# warned against exactly that; the prose now names the id. Two arms, because
-# the claim IS the difference between them.
+# ...and the recovery abandon.md hands back instead must survive both that AND
+# another workspace working in between: the op log is REPO-GLOBAL. The old
+# hand-back, `jj op restore <id captured before>`, rewound every workspace —
+# measured 2026-12-15 on 0.48, it brought the spike back and silently took a
+# second workspace's later commit and bookmark away with it. So the after-one-op
+# arm runs abandon.md's own capture and hand-back AS WRITTEN, with workspace b
+# committing between the abandon and the recovery.
+AB="$CMDS/abandon.md"
+ab_cap=$(fenced "$AB" | sed 's/^[[:space:]]*//' | grep -m1 '^jj op log -n 1')
+ab_back=$(grep -m1 'If you want it back:' "$AB" | sed 's/^.*If you want it back:[[:space:]]*//')
 for mode in immediate after-one-op; do
   ar=$(new_repo)
   R "$ar" jj git init . --no-colocate >/dev/null 2>&1
@@ -341,18 +232,22 @@ for mode in immediate after-one-op; do
   R "$ar" jj describe -m "Initial" >/dev/null 2>&1
   R "$ar" jj bookmark create main -r @ >/dev/null 2>&1
   R "$ar" jj new main >/dev/null 2>&1
+  R "$ar" jj workspace add ../b --name b >/dev/null 2>&1
   printf 'spike\n' > "$ar/cwd/spike.txt"
   R "$ar" jj describe -m "Spike" >/dev/null 2>&1
 
-  a_op=$(R "$ar" jj op log -n 1 --no-graph -T 'id.short()')
   a_t=$(R "$ar" jj log -r @ --no-graph -T 'change_id.short()')
   R "$ar" jj abandon "$a_t" >/dev/null 2>&1
+  a_cap=$(R "$ar" bash -c "$ab_cap" 2>/dev/null)
   # TWO intervening ops, not one. With a single op, a second bare `jj undo`
-  # also recovers the abandon (undo is sequential), so the "captured id works"
-  # arm below would pass even if the id were replaced by an undo — proven by
-  # mutation. Two ops put the abandon out of reach of any single undo, which
-  # makes that arm actually discriminating.
+  # also recovers the abandon (undo is sequential), so the hand-back arm below
+  # would pass even if the id were replaced by an undo — proven by mutation.
+  # Two ops put the abandon out of reach of any single undo, which makes that
+  # arm actually discriminating.
   if [ "$mode" = after-one-op ]; then
+    printf 'b\n' > "$ar/b/b.txt"
+    RD "$ar" b jj describe -m "B: later work" >/dev/null 2>&1
+    RD "$ar" b jj bookmark create b-feat -r @ >/dev/null 2>&1
     R "$ar" jj describe -m "unrelated" >/dev/null 2>&1
     R "$ar" jj new >/dev/null 2>&1
   fi
@@ -364,18 +259,103 @@ for mode in immediate after-one-op; do
     else
       bad "bare 'jj undo' no longer recovers an immediate abandon — abandon.md's note is wrong (#138)"
     fi
+    continue
+  fi
+  if [ -e "$ar/cwd/spike.txt" ]; then
+    bad "bare 'jj undo' now survives an intervening command — abandon.md's sequential warning has gone stale (#138)"
   else
-    if [ -e "$ar/cwd/spike.txt" ]; then
-      bad "bare 'jj undo' now survives an intervening command — abandon.md's sequential warning has gone stale (#138)"
+    ok "bare 'jj undo' after one intervening command recovers the WRONG op (abandon.md's warning holds)"
+  fi
+  case "$a_cap" in
+    *" abandon commit "*) ok "abandon.md's capture, run straight after the abandon, names the abandon itself" ;;
+    *) bad "abandon.md's capture printed '$a_cap' — it must name the operation (want '<id> abandon commit …') so a mismatch is visible" ;;
+  esac
+  if [ -z "$ab_back" ]; then
+    bad "abandon.md has no 'If you want it back:' hand-back to run"
+  else
+    R "$ar" bash -c "$(printf '%s' "$ab_back" | sed "s/<id>/${a_cap%% *}/")" >/dev/null 2>&1
+    a_files=$(R "$ar" jj log --ignore-working-copy -r "$a_t" --no-graph -T 'diff.files().map(|f| f.path()).join(",")' 2>/dev/null)
+    a_b=$(R "$ar" jj log --ignore-working-copy -r 'b-feat' --no-graph -T 'description.first_line()' 2>/dev/null)
+    a_div=$(R "$ar" jj log --ignore-working-copy -r 'divergent()' --no-graph -T 'change_id.short()' 2>/dev/null)
+    if [ "$a_files" = spike.txt ] && [ "$a_b" = "B: later work" ] && [ -z "$a_div" ]; then
+      ok "abandon.md's hand-back, run as written, brings the spike back and leaves another workspace's later work alone"
     else
-      ok "bare 'jj undo' after one intervening command recovers the WRONG op (abandon.md's warning holds)"
+      bad "abandon.md's hand-back '$ab_back' left spike='$a_files' b-feat='$a_b' divergent='$a_div' — want spike.txt, 'B: later work', none"
     fi
-    # ...and the captured id still works, which is what the prose hands back.
-    R "$ar" jj op restore "$a_op" >/dev/null 2>&1
-    if [ -e "$ar/cwd/spike.txt" ]; then
-      ok "the op id captured before abandoning restores it regardless (abandon.md step 1)"
+  fi
+done
+
+# --- abandon.md / finish.md Option 4: reverting the abandon is clean unless the
+# abandoned change has descendants that changed after it. The usual /finish
+# shape has one: the target at @- with an empty @ on top, and any edit in @
+# counts. Then the revert brings the work back but leaves that descendant
+# DIVERGENT, the restored original next to the copy with the later edit
+# (caught in review, 2026-12-15). The prose says so; two arms pin it.
+for mode in straight edited; do
+  dr=$(new_repo)
+  R "$dr" jj git init . --no-colocate >/dev/null 2>&1
+  printf 'base\n' > "$dr/cwd/README.md"
+  R "$dr" jj describe -m "base" >/dev/null 2>&1
+  R "$dr" jj new >/dev/null 2>&1
+  printf 't\n' > "$dr/cwd/t.txt"
+  R "$dr" jj commit -m "target" >/dev/null 2>&1
+  d_t=$(R "$dr" jj log -r @- --no-graph -T 'change_id.short()')
+  R "$dr" jj abandon "$d_t" >/dev/null 2>&1
+  d_cap=$(R "$dr" bash -c "$ab_cap" 2>/dev/null)
+  [ "$mode" = edited ] && printf 'next\n' > "$dr/cwd/next.txt"
+  R "$dr" bash -c "$(printf '%s' "$ab_back" | sed "s/<id>/${d_cap%% *}/")" >/dev/null 2>&1
+  d_back=$(R "$dr" jj log -r "$d_t" --no-graph -T 'diff.files().map(|f| f.path()).join(",")' 2>/dev/null)
+  d_div=$(R "$dr" jj log -r 'divergent()' --no-graph -T 'change_id.short() ++ " "' 2>/dev/null)
+  if [ "$mode" = straight ]; then
+    if [ "$d_back" = t.txt ] && [ -z "$d_div" ]; then
+      ok "reverting an abandon whose descendant has not changed since is clean"
     else
-      bad "jj op restore <captured id> failed to recover the abandon — abandon.md step 5 is wrong (#138)"
+      bad "a straight revert of the abandon gave target='$d_back' divergent='$d_div', want t.txt and none"
+    fi
+  else
+    if [ "$d_back" = t.txt ] && [ -n "$d_div" ]; then
+      ok "reverting an abandon after its descendant changed brings the work back but leaves the descendant divergent (abandon.md, finish.md Option 4)"
+    else
+      bad "after an edit in the descendant, the revert gave target='$d_back' divergent='$d_div' — the prose's divergence warning is stale"
+    fi
+    # How jj shows it, and the way out, both as abandon.md words them (caught
+    # in review, 2026-12-15). jj 0.48 marks a divergent change `(divergent)`,
+    # with /0, /1 on the change id; `??` marks a conflicted BOOKMARK. And the
+    # fix names two different commits, so it needs two placeholders: one
+    # `<commit-id>` for both reads as abandoning the copy it then rebases. The
+    # placeholders are filled BY NAME, `<kept-commit-id>` with the copy holding
+    # the later work, so a prose swap of the two is caught.
+    d_mark=$(grep -o '`(divergent)`\|`??`' "$AB" | head -1)
+    case "$(R "$dr" jj log 2>/dev/null)" in
+      *"(divergent)"*) d_jj=yes ;;
+      *) d_jj=no ;;
+    esac
+    if [ "$d_mark" = '`(divergent)`' ] && [ "$d_jj" = yes ]; then
+      ok "abandon.md names the marker jj log actually shows on a divergent change, (divergent)"
+    else
+      bad "abandon.md quotes '$d_mark' as the divergence marker; jj log shows '(divergent)': $d_jj"
+    fi
+    d_drop=$(grep -o 'jj abandon <[a-z-]*commit-id>' "$AB" | head -1)
+    d_reb=$(grep -o 'jj rebase -s <[a-z-]*commit-id> -d <change-id>' "$AB" | head -1)
+    d_dph=$(printf '%s' "$d_drop" | grep -o '<[a-z-]*commit-id>')
+    d_kph=$(printf '%s' "$d_reb" | grep -o '<[a-z-]*commit-id>')
+    if [ -z "$d_drop" ] || [ -z "$d_reb" ] || [ "$d_dph" = "$d_kph" ] \
+       || ! printf '%s %s' "$d_dph" "$d_kph" | grep -q '<kept-commit-id>' \
+       || ! printf '%s %s' "$d_dph" "$d_kph" | grep -q '<other-commit-id>'; then
+      bad "abandon.md's divergence fix needs 'jj abandon <…commit-id>' and 'jj rebase -s <…commit-id> -d <change-id>' using <kept-commit-id> and <other-commit-id> (got '$d_drop' / '$d_reb')"
+    else
+      d_rows=$(R "$dr" jj log -r 'divergent()' --no-graph -T 'commit_id.short() ++ " " ++ diff.files().map(|f| f.path()).join(",") ++ "\n"' 2>/dev/null)
+      d_kept=$(printf '%s\n' "$d_rows" | awk '$2 == "next.txt" {print $1}')
+      d_other=$(printf '%s\n' "$d_rows" | awk 'NF && $2 != "next.txt" {print $1}')
+      d_fill() { sed -e "s/<kept-commit-id>/$d_kept/" -e "s/<other-commit-id>/$d_other/" -e "s/<change-id>/$d_t/"; }
+      R "$dr" bash -c "$(printf '%s' "$d_drop" | d_fill)" >/dev/null 2>&1
+      R "$dr" bash -c "$(printf '%s' "$d_reb" | d_fill)" >/dev/null 2>&1
+      d_after="$(R "$dr" jj log -r 'divergent()' --no-graph -T 'change_id.short()' 2>/dev/null)|$(R "$dr" jj log -r @ --no-graph -T 'diff.files().map(|f| f.path()).join(",") ++ " " ++ parents.map(|p| p.change_id().short()).join(",")' 2>/dev/null)"
+      if [ "$d_after" = "|next.txt $d_t" ]; then
+        ok "abandon.md's divergence fix, run as written, keeps the edited copy on top of the restored change"
+      else
+        bad "abandon.md's divergence fix ('$d_drop'; '$d_reb') left '$d_after', want '|next.txt $d_t'"
+      fi
     fi
   fi
 done
@@ -947,6 +927,69 @@ else
   fi
 fi
 
+# --- undo.md: the op log is REPO-GLOBAL — one per repo, shared by every
+# workspace — so "the newest non-snapshot entry" is whichever workspace acted
+# last. Measured 2026-12-15 on 0.48: run from workspace A after B described its
+# own change, that rule reverted B's description and left A's regret in place.
+# The prose now scopes the pick by `workspace_name`, which only works if the
+# Context's "This workspace" line prints the name in the SAME form the op JSON
+# carries it: the op TEMPLATE renders `default@` where `json(self)` says
+# `default`, a mismatch that would silently match nothing. Both Context lines
+# run as written, and b does five things after A's regret, so A's entry also
+# has to survive the Context's --limit.
+u_ws=$(grep -m1 'This workspace' "$UNDO" | sed -e 's/^[^!]*!`//' -e 's/`[^`]*$//')
+if [ -z "$u_ws" ]; then
+  bad "undo.md has no 'This workspace' Context line — step 1 cannot tell this workspace's entries from another's"
+else
+  # A repo with ONE workspace first, the common case. The line's first form,
+  # `working_copies` on @, lists nothing until a second workspace exists, so
+  # the filter matched no entry at all (caught in review, 2026-12-15).
+  u1=$(new_repo)
+  R "$u1" jj git init . --no-colocate >/dev/null 2>&1
+  R "$u1" jj describe -m "only" >/dev/null 2>&1
+  u1_me=$(R "$u1" bash -c "$u_ws" 2>/dev/null)
+  u1_ws=$(R "$u1" bash -c "$u_ctx" 2>/dev/null | jq -r 'select(.is_snapshot == false) | .workspace_name' 2>/dev/null | head -1)
+  if [ -n "$u1_me" ] && [ "$u1_me" = "$u1_ws" ]; then
+    ok "undo.md: with a single workspace, the 'This workspace' line matches the op log's workspace_name ('$u1_me')"
+  else
+    bad "undo.md: with a single workspace, the 'This workspace' line printed '$u1_me' but the op log says '$u1_ws'"
+  fi
+
+  uw=$(new_repo)
+  R "$uw" jj git init . --no-colocate >/dev/null 2>&1
+  R "$uw" jj workspace add ../b --name b >/dev/null 2>&1
+  printf 'a\n' > "$uw/cwd/a.txt"
+  R "$uw" jj describe -m "A: right" >/dev/null 2>&1
+  R "$uw" jj describe -m "A: oops" >/dev/null 2>&1
+  printf 'b\n' > "$uw/b/b.txt"
+  RD "$uw" b jj describe -m "B: its work" >/dev/null 2>&1
+  RD "$uw" b jj bookmark create b-feat -r @ >/dev/null 2>&1
+  RD "$uw" b jj new >/dev/null 2>&1
+  printf 'b2\n' > "$uw/b/b2.txt"                  # B's own snapshot entry, newer than A's regret
+  RD "$uw" b jj describe -m "B: more" >/dev/null 2>&1
+  RD "$uw" b jj bookmark create b-more -r @ >/dev/null 2>&1
+  uw_me=$(R "$uw" bash -c "$u_ws" 2>/dev/null)
+  R "$uw" bash -c "$u_ctx" > "$uw/ctx.jsonl" 2>/dev/null
+  uw_naive=$(jq -r 'select(.is_snapshot == false) | .workspace_name' "$uw/ctx.jsonl" 2>/dev/null | head -1)
+  uw_pick=$(jq -r --arg me "$uw_me" 'select(.is_snapshot == false and .workspace_name == $me) | .id' "$uw/ctx.jsonl" 2>/dev/null | head -1)
+  if [ "$uw_naive" = b ]; then
+    ok "undo.md: the newest non-snapshot entry is another workspace's when it acted last (why step 1 filters)"
+  else
+    bad "undo.md: the newest non-snapshot entry came from '$uw_naive', not b — the fixture no longer shows the cross-workspace hazard"
+  fi
+  if [ -z "$uw_pick" ]; then
+    bad "undo.md: no Context entry has workspace_name '$uw_me' (the 'This workspace' line) — the names differ in form, or A's entry fell past the --limit"
+  else
+    R "$uw" jj op revert "$uw_pick" >/dev/null 2>&1
+    uw_st="$(R "$uw" jj log --ignore-working-copy -r @ --no-graph -T 'description.first_line()' 2>/dev/null)|$(R "$uw" jj log --ignore-working-copy -r b-feat --no-graph -T 'description.first_line()' 2>/dev/null)|$(R "$uw" jj log --ignore-working-copy -r b-more --no-graph -T 'description.first_line()' 2>/dev/null)|$(R "$uw" jj log --ignore-working-copy -r 'divergent()' --no-graph -T 'change_id.short()' 2>/dev/null)"
+    if [ "$uw_st" = "A: right|B: its work|B: more|" ]; then
+      ok "undo.md: the newest entry from THIS workspace reverts A's regret and leaves B's later work alone"
+    else
+      bad "undo.md: reverting this workspace's newest entry left '$uw_st', want 'A: right|B: its work|B: more|'"
+    fi
+  fi
+fi
+
 # --- finish.md step 6(b), the SIBLING check, run as written. It is the gate in
 # front of step (c)'s abandon, so a false "ok" destroys the only copy of work
 # that never landed. Two shapes broke the old `--summary | awk '{print $2}'`
@@ -993,6 +1036,323 @@ else
   else
     bad "finish.md sibling check flagged work that DID land: $(printf '%s' "$fs_out" | tr '\n' '|')"
   fi
+fi
+
+# --- finish.md Option 4, run AS WRITTEN (#135, then 2026-12-15). Option 4 used
+# to capture an op id BEFORE abandoning and hand back `jj op restore <id>`. The
+# op log is repo-global, so that restore rewinds every workspace: measured on
+# 0.48, it took a second workspace's later commit and bookmark away with the
+# spike it brought back. Option 4 now reverts the one operation that did the
+# damage. Each arm runs Option 4's own capture and hand-back lines.
+#
+#   unpushed  the spike carries an edit jj never snapshotted (the abandon's own
+#             snapshot must catch it), workspace b commits afterwards, and A
+#             runs one more command before recovering. Want: the spike back
+#             with both files, b's commit and bookmark intact, nothing divergent.
+#   pushed    abandon, then pushing the deletion destroys the remote copy.
+#             The hand-back plus its re-publish line must put the branch back
+#             ON THE REMOTE — ground truth is the remote, not jj's belief about
+#             it; the old bare restore left jj believing the remote still had it.
+o4=$(section "$FIN" '### Option 4' '## Step 5')
+o4_cap=$(printf '%s\n' "$o4" | awk '/^[[:space:]]*```/{inb=!inb; next} inb' | sed 's/^[[:space:]]*//' | grep -m1 '^jj op log -n 1')
+o4_back=$(printf '%s\n' "$o4" | grep -m1 'If you want it back:' | sed 's/^.*If you want it back:[[:space:]]*//')
+o4_pub=$(printf '%s\n' "$o4" | grep -m1 'then re-publish:' | sed 's/^.*then re-publish:[[:space:]]*//')
+if [ -z "$o4_cap" ] || [ -z "$o4_back" ] || [ -z "$o4_pub" ]; then
+  bad "finish.md Option 4 lacks a fenced 'jj op log -n 1' capture, an 'If you want it back:' line or a 'then re-publish:' line"
+else
+  f4=$(new_repo)
+  R "$f4" jj git init . --no-colocate >/dev/null 2>&1
+  printf 'base\n' > "$f4/cwd/README.md"
+  R "$f4" jj describe -m "Initial commit" >/dev/null 2>&1
+  R "$f4" jj bookmark create main -r @ >/dev/null 2>&1
+  R "$f4" jj new main >/dev/null 2>&1
+  R "$f4" jj workspace add ../b --name b >/dev/null 2>&1
+  printf 'spike\n' > "$f4/cwd/spike.txt"
+  R "$f4" jj describe -m "Experimental spike" >/dev/null 2>&1
+  R "$f4" jj log -r @ >/dev/null 2>&1             # settle the op log...
+  printf 'late\n' > "$f4/cwd/late.txt"            # ...then edit, unsnapshotted
+  f4_t=$(R "$f4" jj log --ignore-working-copy -r @ --no-graph -T 'change_id.short()')
+  R "$f4" jj abandon "$f4_t" >/dev/null 2>&1
+  f4_cap=$(R "$f4" bash -c "$o4_cap" 2>/dev/null)
+  case "$f4_cap" in
+    *" abandon commit "*) ok "finish.md Option 4's capture, run straight after the abandon, names the abandon itself" ;;
+    *) bad "finish.md Option 4's capture printed '$f4_cap' — want '<id> abandon commit …'" ;;
+  esac
+  printf 'b\n' > "$f4/b/b.txt"
+  RD "$f4" b jj describe -m "B: later work" >/dev/null 2>&1
+  RD "$f4" b jj bookmark create b-feat -r @ >/dev/null 2>&1
+  R "$f4" jj describe -m "A: moved on" >/dev/null 2>&1
+  R "$f4" bash -c "$(printf '%s' "$o4_back" | sed "s/<id>/${f4_cap%% *}/")" >/dev/null 2>&1
+  f4_st="$(R "$f4" jj log --ignore-working-copy -r "$f4_t" --no-graph -T 'diff.files().map(|f| f.path()).join(",")' 2>/dev/null)|$(R "$f4" jj log --ignore-working-copy -r b-feat --no-graph -T 'description.first_line()' 2>/dev/null)|$(R "$f4" jj log --ignore-working-copy -r 'divergent()' --no-graph -T 'change_id.short()' 2>/dev/null)"
+  if [ "$f4_st" = "late.txt,spike.txt|B: later work|" ]; then
+    ok "finish.md Option 4's hand-back, run as written, recovers the spike (unsnapshotted edit included) and leaves another workspace's later work alone"
+  else
+    bad "finish.md Option 4's hand-back '$o4_back' left '$f4_st', want 'late.txt,spike.txt|B: later work|'"
+  fi
+
+  # The bare remote MUST live outside the work tree. With origin.git inside it,
+  # jj tracks the remote's own files as content and a recovery that rewinds the
+  # repo rewinds the remote too — every arm then "succeeds" and the assertion
+  # silently inverts.
+  pr=$(new_repo)
+  R "$pr" jj git init . --no-colocate >/dev/null 2>&1
+  ( cd "$pr" && env -i PATH="$PATH" HOME="$pr/home" TERM=dumb git init --bare --quiet origin.git )
+  R "$pr" jj git remote add origin "$pr/origin.git" >/dev/null 2>&1
+  printf 'base\n' > "$pr/cwd/README.md"
+  R "$pr" jj describe -m "Initial commit" >/dev/null 2>&1
+  R "$pr" jj bookmark create main -r @ >/dev/null 2>&1
+  R "$pr" jj git push --bookmark main >/dev/null 2>&1
+  R "$pr" jj new main >/dev/null 2>&1
+  printf 'spike\n' > "$pr/cwd/spike.txt"
+  R "$pr" jj describe -m "Pushed spike" >/dev/null 2>&1
+  R "$pr" jj bookmark create pushed-spike -r @ >/dev/null 2>&1
+  R "$pr" jj git push --bookmark pushed-spike >/dev/null 2>&1
+  p_t=$(R "$pr" jj log -r @ --no-graph -T 'change_id.short()')
+  R "$pr" jj abandon "$p_t" >/dev/null 2>&1
+  p_cap=$(R "$pr" bash -c "$o4_cap" 2>/dev/null)
+  R "$pr" jj git push --bookmark pushed-spike >/dev/null 2>&1   # push the deletion: destroy the remote copy
+  R "$pr" bash -c "$(printf '%s' "$o4_back" | sed "s/<id>/${p_cap%% *}/")" >/dev/null 2>&1
+  R "$pr" bash -c "$(printf '%s' "$o4_pub" | sed 's/<name>/pushed-spike/')" >/dev/null 2>&1
+  if ( env -i PATH="$PATH" HOME="$pr/home" TERM=dumb \
+       git --git-dir="$pr/origin.git" show-ref --quiet refs/heads/pushed-spike ); then
+    ok "finish.md Option 4's hand-back + re-publish puts a deleted pushed bookmark back on the remote"
+  else
+    bad "finish.md Option 4's hand-back + re-publish left the remote without pushed-spike ('$o4_back' / '$o4_pub')"
+  fi
+fi
+
+# --- finish.md Option 1, where the repo deletes head branches on merge. The
+# fetch itself abandons the change, so the prose keeps a way back in case (b)
+# finds the squash-merge lost the work. Two earlier forms were wrong:
+#   `jj op restore <id>` rewinds every workspace, and jj's record of the
+#     remote, so the re-push answered "Nothing changed." over a remote with no
+#     branch.
+#   `jj op revert <fetch> --what repo` (caught in review, 2026-12-15): the
+#     fetch that dropped the branch also fast-forwarded local trunk to the
+#     squash-merge, and reverting it moved trunk BACK, behind trunk@origin. A
+#     later fetch does not repair that, and Option 2 then pushed it sideways
+#     over the merge.
+# The way back is now a bookmark on the commit id captured before the fetch.
+# The fixture is realistic on purpose: upstream, from its own clone, moves main
+# AND deletes the branch, so the one fetch does both. Three arms: as written;
+# the fetch revert, whose damage to trunk is the reason for the change; and the
+# name already taken locally (caught in review, 2026-12-15), where
+# `jj bookmark create` refuses and its hint, `jj bookmark set`, would move
+# someone else's bookmark, so the prose creates `<name>-recovered` instead.
+o1=$(section "$FIN" '### Option 1' '### Option 2')
+o1_cid=$(printf '%s\n' "$o1" | awk '/^[[:space:]]*```/{inb=!inb; next} inb' | sed 's/^[[:space:]]*//' | grep -m1 "^jj log -r <target> --no-graph -T 'commit_id")
+o1_back=$(printf '%s\n' "$o1" | grep -o 'jj bookmark create <name> -r <commit-id>[^`]*' | head -1)
+o1_alt=$(printf '%s\n' "$o1" | grep -o 'jj bookmark create <name>-recovered -r <commit-id>' | head -1)
+if [ -z "$o1_cid" ] || [ -z "$o1_back" ] || [ -z "$o1_alt" ]; then
+  bad "finish.md Option 1 lacks the fenced commit-id capture, a 'jj bookmark create <name> -r <commit-id>' way back, or its '<name>-recovered' fallback"
+else
+  for mode in as-written revert-fetch name-taken; do
+    o1r=$(new_repo)
+    R "$o1r" jj git init . --no-colocate >/dev/null 2>&1
+    ( cd "$o1r" && env -i PATH="$PATH" HOME="$o1r/home" TERM=dumb git init --bare --quiet origin.git )
+    R "$o1r" jj git remote add origin "$o1r/origin.git" >/dev/null 2>&1
+    printf 'base\n' > "$o1r/cwd/README.md"
+    R "$o1r" jj describe -m "Initial commit" >/dev/null 2>&1
+    R "$o1r" jj bookmark create main -r @ >/dev/null 2>&1
+    R "$o1r" jj git push --bookmark main >/dev/null 2>&1
+    R "$o1r" jj new main >/dev/null 2>&1
+    printf 'feature\n' > "$o1r/cwd/feature.txt"
+    R "$o1r" jj describe -m "The feature" >/dev/null 2>&1
+    R "$o1r" jj bookmark create feat -r @ >/dev/null 2>&1
+    R "$o1r" jj git push --bookmark feat >/dev/null 2>&1
+    o1_t=$(R "$o1r" jj log -r @ --no-graph -T 'change_id.short()')
+    o1_c=$(R "$o1r" bash -c "$(printf '%s' "$o1_cid" | sed "s/<target>/$o1_t/")" 2>/dev/null)
+    # upstream, from its own clone: squash-merge WITHOUT the work, delete the branch
+    R "$o1r" jj git clone "$o1r/origin.git" ../up >/dev/null 2>&1
+    RD "$o1r" up jj bookmark track main@origin feat@origin >/dev/null 2>&1
+    RD "$o1r" up jj new main -m "The feature (#1) — the squash lost it" >/dev/null 2>&1
+    RD "$o1r" up jj bookmark set main -r @ >/dev/null 2>&1
+    RD "$o1r" up jj git push --bookmark main >/dev/null 2>&1
+    RD "$o1r" up jj bookmark delete feat >/dev/null 2>&1
+    RD "$o1r" up jj git push --deleted >/dev/null 2>&1
+    R "$o1r" jj git fetch >/dev/null 2>&1            # step (a): trunk moves, the branch goes
+    o1_trunk() {
+      if [ "$(R "$o1r" jj log -r main --no-graph -T 'commit_id' 2>/dev/null)" = \
+           "$(R "$o1r" jj log -r main@origin --no-graph -T 'commit_id' 2>/dev/null)" ]; then echo current; else echo behind; fi
+    }
+    if R "$o1r" jj log -r "$o1_t" --no-graph -T 'change_id.short()' >/dev/null 2>&1 \
+       || [ "$(R "$o1r" jj log -r main --no-graph -T 'description.first_line()' 2>/dev/null)" != "The feature (#1) — the squash lost it" ]; then
+      bad "scaffold ($mode): the fetch should both drop the change and move main to the squash-merge — it did not"
+      continue
+    fi
+    o1_pushname=feat
+    if [ "$mode" = as-written ]; then
+      R "$o1r" bash -c "$(printf '%s' "$o1_back" | sed -e 's/<name>/feat/' -e "s/<commit-id>/$o1_c/")" >/dev/null 2>&1
+    elif [ "$mode" = name-taken ]; then
+      R "$o1r" jj bookmark create feat -r main >/dev/null 2>&1     # someone else holds the name now
+      if R "$o1r" bash -c "$(printf '%s' "$o1_back" | sed -e 's/<name>/feat/' -e "s/<commit-id>/$o1_c/")" >/dev/null 2>&1; then
+        o1_refused=no
+      else
+        o1_refused=yes
+      fi
+      R "$o1r" bash -c "$(printf '%s' "$o1_alt" | sed -e 's/<name>/feat/' -e "s/<commit-id>/$o1_c/")" >/dev/null 2>&1
+      o1_pushname=feat-recovered
+    else
+      R "$o1r" jj op revert "$(R "$o1r" jj op log -n 1 --no-graph -T 'id.short()')" --what repo >/dev/null 2>&1
+    fi
+    o1_files=$(R "$o1r" jj log -r "$o1_t" --no-graph -T 'diff.files().map(|f| f.path()).join(",")' 2>/dev/null)
+    o1_tr=$(o1_trunk)
+    R "$o1r" jj git push --bookmark "$o1_pushname" >/dev/null 2>&1
+    if ( env -i PATH="$PATH" HOME="$o1r/home" TERM=dumb \
+         git --git-dir="$o1r/origin.git" show-ref --quiet "refs/heads/$o1_pushname" ); then
+      o1_landed=yes
+    else
+      o1_landed=no
+    fi
+    if [ "$mode" = as-written ]; then
+      if [ "$o1_files|$o1_tr|$o1_landed" = "feature.txt|current|yes" ]; then
+        ok "finish.md Option 1's way back ('$o1_back') recovers a change the fetch dropped, leaves trunk current, and re-pushes"
+      else
+        bad "finish.md Option 1's way back '$o1_back' gave '$o1_files|$o1_tr|$o1_landed', want 'feature.txt|current|yes'"
+      fi
+    elif [ "$mode" = name-taken ]; then
+      o1_feat=$(R "$o1r" jj log -r feat --no-graph -T 'description.first_line()' 2>/dev/null)
+      if [ "$o1_refused|$o1_files|$o1_feat|$o1_landed" = "yes|feature.txt|The feature (#1) — the squash lost it|yes" ]; then
+        ok "with the name taken, Option 1's create is refused and '$o1_alt' recovers the change, leaves the other bookmark alone, and pushes"
+      else
+        bad "name taken: refused='$o1_refused' files='$o1_files' feat='$o1_feat' pushed='$o1_landed', want yes / feature.txt / the squash / yes"
+      fi
+    else
+      if [ "$o1_tr" = behind ]; then
+        ok "reverting the fetch instead moves local trunk back behind trunk@origin (why finish.md Option 1 doesn't)"
+      else
+        bad "reverting the fetch now leaves trunk current — finish.md Option 1's reason for avoiding it has gone stale"
+      fi
+    fi
+  done
+fi
+
+# --- abandon.md / finish.md Option 4: the capture names the workspace (caught
+# in review, 2026-12-15). When another workspace abandons something between
+# this workspace's abandon and the capture, the newest entry still reads
+# `<id> abandon commit …`, and reverting it brings back the OTHER workspace's
+# discard while this one's stays gone. Each capture, run as written, must show
+# whose entry it is; and every copy of the template must carry the name.
+for cap_src in abandon.md finish.md; do
+  if [ "$cap_src" = abandon.md ]; then cap="$ab_cap"; else cap="$o4_cap"; fi
+  cw=$(new_repo)
+  R "$cw" jj git init . --no-colocate >/dev/null 2>&1
+  printf 'base\n' > "$cw/cwd/README.md"
+  R "$cw" jj describe -m base >/dev/null 2>&1
+  R "$cw" jj new >/dev/null 2>&1
+  R "$cw" jj workspace add ../b --name b >/dev/null 2>&1
+  printf 'a\n' > "$cw/cwd/a.txt"
+  R "$cw" jj describe -m "A spike" >/dev/null 2>&1
+  printf 'b\n' > "$cw/b/b.txt"
+  RD "$cw" b jj describe -m "B spike" >/dev/null 2>&1
+  R "$cw" jj abandon @ >/dev/null 2>&1
+  RD "$cw" b jj abandon @ >/dev/null 2>&1
+  cw_line=$(R "$cw" bash -c "$cap" 2>/dev/null)
+  case "$cw_line" in
+    *" b@ "*) ok "$cap_src's capture shows another workspace's abandon as that workspace's (b@), so it cannot pass for this one's" ;;
+    *) bad "$cap_src's capture printed '$cw_line' after workspace b abandoned too — it must name the workspace" ;;
+  esac
+done
+cw_bare=$(grep -ho "jj op log -n 1 --no-graph -T '[^']*'" "$CMDS"/*.md | grep -v workspace_name)
+if [ -n "$cw_bare" ]; then
+  bad "an abandon capture in commands/ omits workspace_name: $cw_bare"
+else
+  ok "every abandon capture in commands/ prints the operation's workspace"
+fi
+
+# --- Pushing a bookmark's deletion names the bookmark (caught in review,
+# 2026-12-15). `jj git push --deleted` pushes EVERY deleted bookmark in the
+# repo, so it also deletes from the remote a branch that another workspace, or
+# an earlier /abandon, discarded locally and kept on the remote on purpose.
+# Lint the commands, pin the jj behaviour behind the lint, and run Option 1
+# step (e)'s push as written.
+pd_hits=$(grep -n 'jj git push --deleted' "$CMDS"/*.md 2>/dev/null)
+if [ -n "$pd_hits" ]; then
+  bad "a command recommends 'jj git push --deleted', which deletes every deleted bookmark from the remote, not this one: $pd_hits"
+else
+  ok "no command recommends 'jj git push --deleted'"
+fi
+pd=$(new_repo)
+R "$pd" jj git init . --no-colocate >/dev/null 2>&1
+( cd "$pd" && env -i PATH="$PATH" HOME="$pd/home" TERM=dumb git init --bare --quiet origin.git )
+R "$pd" jj git remote add origin "$pd/origin.git" >/dev/null 2>&1
+printf 'base\n' > "$pd/cwd/README.md"
+R "$pd" jj describe -m "Initial commit" >/dev/null 2>&1
+R "$pd" jj bookmark create main -r @ >/dev/null 2>&1
+R "$pd" jj git push --bookmark main >/dev/null 2>&1
+for s in a-spike b-spike; do
+  R "$pd" jj new main >/dev/null 2>&1
+  printf '%s\n' "$s" > "$pd/cwd/$s.txt"
+  R "$pd" jj describe -m "$s" >/dev/null 2>&1
+  R "$pd" jj bookmark create "$s" -r @ >/dev/null 2>&1
+  R "$pd" jj git push --bookmark "$s" >/dev/null 2>&1
+  R "$pd" jj abandon @ >/dev/null 2>&1      # b-spike: discarded here, kept on the remote
+done
+case "$(R "$pd" jj git push --deleted --dry-run 2>&1)" in
+  *b-spike*) ok "'jj git push --deleted' would delete b-spike too (why the commands name the bookmark)" ;;
+  *) bad "'jj git push --deleted' no longer pushes every deleted bookmark — the commands' reason for naming it is stale" ;;
+esac
+o1e=$(printf '%s\n' "$o1" | awk '/^[[:space:]]*```/{inb=!inb; next} inb' | sed 's/^[[:space:]]*//' \
+      | grep -A1 '^jj bookmark delete <name>' | sed -n 2p | sed 's/[[:space:]]*#.*$//')
+R "$pd" bash -c "$(printf '%s' "$o1e" | sed 's/<name>/a-spike/')" >/dev/null 2>&1
+pd_ref() { env -i PATH="$PATH" HOME="$pd/home" TERM=dumb git --git-dir="$pd/origin.git" show-ref --quiet "refs/heads/$1" && echo y || echo n; }
+if [ "$(pd_ref a-spike)$(pd_ref b-spike)" = ny ]; then
+  ok "finish.md Option 1 step (e)'s push ('$o1e'), run as written, deletes this branch from the remote and no other"
+else
+  bad "finish.md Option 1 step (e)'s push '$o1e' left a-spike=$(pd_ref a-spike) b-spike=$(pd_ref b-spike) on the remote, want n y"
+fi
+
+# --- finish.md reads `jj diff --stat` for "did trunk get it all". On identical
+# trees it does not print nothing: it prints `0 files changed, …` (caught in
+# review, 2026-12-15). Prose that says "empty output" sends an agent into the
+# stop-and-report branch on every clean merge.
+ds=$(new_repo)
+R "$ds" jj git init . --no-colocate >/dev/null 2>&1
+printf 'base\n' > "$ds/cwd/README.md"
+R "$ds" jj describe -m base >/dev/null 2>&1
+R "$ds" jj new >/dev/null 2>&1
+case "$(R "$ds" jj diff --from @- --to @ --stat 2>/dev/null)" in
+  *"0 files changed"*) ds_jj=yes ;;
+  *) ds_jj=no ;;
+esac
+if [ "$ds_jj" = yes ] && ! grep -q 'Empty output means trunk' "$FIN" \
+   && [ "$(grep -c '`0 files changed`' "$FIN")" -ge 2 ]; then
+  ok "finish.md reads a clean '--stat' as '0 files changed', which is what jj prints for identical trees"
+else
+  bad "jj prints '0 files changed' for identical trees ($ds_jj); finish.md must say so in step 6(b) and Option 1's way back, not 'empty output'"
+fi
+
+# --- undo.md: two facts its steps lean on (caught in review, 2026-12-15).
+# A new workspace owns NO operation: jj records `add workspace` and the new
+# workspace's first commit under the workspace that ran the add, so step 1 must
+# know to stop. And reverting a `jj new` after an edit in the new change
+# reports success and changes nothing, rather than leaving a divergent change.
+uf=$(new_repo)
+R "$uf" jj git init . --no-colocate >/dev/null 2>&1
+printf 'base\n' > "$uf/cwd/README.md"
+R "$uf" jj describe -m base >/dev/null 2>&1
+R "$uf" jj workspace add ../b --name b >/dev/null 2>&1
+uf_n=$(RD "$uf" b jj op log --ignore-working-copy --limit 50 --no-graph -T 'json(self) ++ "\n"' 2>/dev/null | grep -c '"workspace_name":"b"')
+if [ "$uf_n" = 0 ] && grep -q 'this workspace has nothing to undo' "$UNDO"; then
+  ok "a new workspace owns no operation, and undo.md says to stop there"
+else
+  bad "new workspace b owns $uf_n operations (want 0), or undo.md lacks 'this workspace has nothing to undo'"
+fi
+un=$(new_repo)
+R "$un" jj git init . --no-colocate >/dev/null 2>&1
+printf 'base\n' > "$un/cwd/README.md"
+R "$un" jj describe -m base >/dev/null 2>&1
+R "$un" jj new >/dev/null 2>&1
+un_op=$(R "$un" jj op log -n 1 --no-graph -T 'id.short()')
+un_at=$(R "$un" jj log -r @ --no-graph -T 'change_id.short()')
+printf 'e\n' > "$un/cwd/edit.txt"
+R "$un" jj status >/dev/null 2>&1
+R "$un" jj op revert "$un_op" >/dev/null 2>&1
+un_st="$(R "$un" jj log -r @ --no-graph -T 'change_id.short()')|$(R "$un" jj log -r 'divergent()' --no-graph -T 'change_id.short()')|$([ -e "$un/cwd/edit.txt" ] && echo kept)"
+if [ "$un_st" = "$un_at||kept" ] && grep -q 'for a `jj new`' "$UNDO"; then
+  ok "reverting a 'jj new' after an edit changes nothing, as undo.md step 3 warns"
+else
+  bad "reverting 'jj new' after an edit gave '$un_st' (want '$un_at||kept'), or undo.md step 3 lacks 'for a \`jj new\`'"
 fi
 
 # --- No command body may contain $1…$9. Claude Code substitutes positional

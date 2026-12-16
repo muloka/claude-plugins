@@ -17,7 +17,7 @@
 # NOT NAMED sdd-workspace. In a jj repo "workspace" is `jj workspace add` — a
 # second working copy sharing one store. This directory is not one, and a script
 # that says otherwise teaches the wrong noun in the one repo where the noun is
-# load-bearing. `kaisen-artifacts` next door already made this call.
+# load-bearing.
 #
 # One directory per plan (.superpowers/sdd/<plan-basename>/) so a follow-up plan
 # in the same working copy can never read or overwrite another plan's artifacts.
@@ -30,9 +30,8 @@
 # matches the .gitignore itself) is what prevents that, and jj honours
 # .gitignore natively: measured on jj 0.44.0, writing a brief under an ignored
 # .superpowers/sdd/ leaves `jj status` reporting no changes and `jj file list`
-# empty. The alternative — /tmp, as kaisen uses — is wrong for THIS path: kaisen
-# artifacts die with the run, while a serial SDD plan spans sessions and its
-# ledger is the thing you come back to days later.
+# empty. The alternative — /tmp — is wrong for THIS path: a serial SDD plan
+# spans sessions, and its ledger is the thing you come back to days later.
 #
 # Single source of truth for the location, so a brief and its review package
 # cannot drift to different directories.

@@ -3,15 +3,15 @@
 Machine-level jj (Jujutsu) query shortcuts for agents. Four read-only shell
 functions, each wrapping `jj --ignore-working-copy …`, so an agent orienting
 inside a jj repo never writes a working-copy snapshot to the shared operation
-log — the serialization point that concurrent workspaces (e.g. kaisen)
-would otherwise race on.
+log — the serialization point that concurrent workspaces (parallel agents,
+side-thread tabs) would otherwise race on.
 
 | Function | Output | Purpose |
 |---|---|---|
 | `jjctx` | one JSON object | current change (orientation) |
 | `jjstack` | JSONL | local changes ahead of trunk |
 | `jjconflicts` | exit code | 0 = clean, 1 = conflicts (printed), >1 = jj error |
-| `jjcheckpoint` | short op id | restore point — pass to `jj op restore` later |
+| `jjcheckpoint` | short op id | restore point for `jj op restore` — see the caveat below |
 
 The first three are **structural** queries — they read committed / op-log state,
 where `--ignore-working-copy` is strictly correct, and they may be polled
@@ -22,16 +22,27 @@ so they'd give stale answers to "am I clean / what changed?". For that, use
 plain `jj status` / `jj diff`.
 
 **`jjcheckpoint` is the deliberate exception: it snapshots.** It is not a query
-— its output is a restore target, and kaisen restores to it to abort a run. With
-`--ignore-working-copy` it returned the op *before* the working copy was
-snapshotted, so the id named a state predating any edit not yet snapshotted, and
-`Write`/`Edit` do not snapshot. Restoring to such an id dropped those edits
-silently. Measured and pinned in `tests/test-jj-agent-helpers.sh`; the same trap
-is documented in `commit-commands-jj`'s `/finish` and `/abandon`.
+— its output is a restore target. With `--ignore-working-copy` it returned the
+op *before* the working copy was snapshotted, so the id named a state predating
+any edit not yet snapshotted, and `Write`/`Edit` do not snapshot. Restoring to
+such an id dropped those edits silently. Measured and pinned in
+`tests/test-jj-agent-helpers.sh`.
 
-Take it immediately before anything destructive, and recover with
-`jj op restore <id>` — adding `--what repo` if the discard also deleted a pushed
-bookmark, otherwise jj keeps believing the remote still has it.
+**A restore rewinds every workspace.** Workspaces have separate working copies
+but share one operation log, so `jj op restore <id>` also takes away whatever
+any other workspace did after the checkpoint. Its commits and bookmarks leave
+the graph, and its next `jj workspace update-stale` deletes those files from its
+disk. That is recoverable from the op log, but nothing says it happened. Also
+measured on jj 0.48 and pinned in the tests.
+
+So take the checkpoint immediately before anything destructive, and read
+`jj op log` before restoring to it: each entry names its workspace (`default@`,
+`b@`). If any entry since the checkpoint came from another workspace, don't
+restore. Revert the destructive operation itself with `jj op revert <op-id>`,
+which brings the work back and leaves everything else alone; this is what
+`commit-commands-jj`'s `/abandon` and `/finish` hand back. If you do restore
+after deleting a pushed bookmark, add `--what repo`, otherwise jj keeps believing
+the remote still has it.
 
 ## Install
 

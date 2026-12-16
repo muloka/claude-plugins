@@ -14,7 +14,7 @@
 # error — which is what makes it worth a lint. Four call sites shipped the bare
 # form, and in each one "no rows" is indistinguishable from a real answer:
 #
-#   kaisen SKILL.md      recovering a crashed subagent's change → "never created
+#   kaisen SKILL.md      (retired 2026-12-15) recovering a crashed subagent's change → "never created
 #                        a change" → a recoverable task is filed BLOCKED
 #   peer-review SKILL.md + peer-review.md, resumability detection → "no review
 #                        state exists" → the review restarts from scratch
@@ -59,7 +59,7 @@ sub=$(cd "$TMP" && jj log --no-graph --ignore-working-copy \
 if [ -z "$bare" ]; then
   ok "bare description(\"…\") matches nothing (exact match vs. trailing newline)"
 else
-  bad "bare description(\"…\") now MATCHES — jj changed; the 'substring: is load-bearing' prose in kaisen/peer-review is stale and must be re-read"
+  bad "bare description(\"…\") now MATCHES — jj changed; the 'substring: is load-bearing' prose in peer-review is stale and must be re-read"
 fi
 
 if [ -n "$sub" ]; then
@@ -82,13 +82,15 @@ else
 fi
 
 # Floor: the known call sites must still be using the fixed form. Zero hits
-# would otherwise let the lint above pass by finding nothing at all.
+# would otherwise let the lint above pass by finding nothing at all. The floor
+# was 4 until kaisen was retired (2026-12-15) and took two of them with it; the
+# two in peer-review remain.
 fixed=$(grep -rc -- "-r 'description(substring:" "$REPO_ROOT"/plugins/*/skills/*/SKILL.md \
   "$REPO_ROOT"/plugins/*/commands/*.md 2>/dev/null | awk -F: '{ n += $2 } END { print n+0 }')
-if [ "$fixed" -ge 4 ]; then
-  ok "fixed form still present at $fixed call sites (floor 4)"
+if [ "$fixed" -ge 2 ]; then
+  ok "fixed form still present at $fixed call sites (floor 2)"
 else
-  bad "only $fixed description(substring:…) call sites found, expected at least 4 — did they move, or regress?"
+  bad "only $fixed description(substring:…) call sites found, expected at least 2 — did they move, or regress?"
 fi
 
 echo "---"
