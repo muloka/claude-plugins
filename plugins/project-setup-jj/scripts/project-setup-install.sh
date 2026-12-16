@@ -431,10 +431,25 @@ install_managed_block() {
 }
 
 BLOCK_CLAUDE=$(mktemp)
-trap 'rm -f "$BLOCK_CLAUDE" "$BLOCK_CLAUDE.body"' EXIT
+BLOCK_AGENTS=$(mktemp)
+trap 'rm -f "$BLOCK_CLAUDE" "$BLOCK_CLAUDE.body" "$BLOCK_AGENTS" "$BLOCK_AGENTS.body"' EXIT
 compose_block "$BLOCK_CLAUDE" vcs-shared.md vcs-claude.md
 claude_outcome=$(install_managed_block "$CLAUDE_MD" "$BLOCK_CLAUDE")
 echo "claude_md=$claude_outcome"
+
+# AGENTS.md: Codex and Antigravity read it, not CLAUDE.md. Shared fragment only.
+# Checked AFTER the CLAUDE.md pass so a CLAUDE.md just created through a link
+# resolves; if both names are one file the Claude pass already wrote it.
+AGENTS_MD="$PROJECT_ROOT/AGENTS.md"
+if [ -e "$CLAUDE_MD" ] && [ -e "$AGENTS_MD" ] && [ "$CLAUDE_MD" -ef "$AGENTS_MD" ]; then
+  agents_outcome="same_file_as_claude_md"
+else
+  compose_block "$BLOCK_AGENTS" vcs-shared.md
+  agents_outcome=$(install_managed_block "$AGENTS_MD" "$BLOCK_AGENTS")
+fi
+echo "agents_md=$agents_outcome"
+# Codex reads AGENTS.override.md INSTEAD of AGENTS.md, so our block is invisible there.
+[ -e "$PROJECT_ROOT/AGENTS.override.md" ] && echo "agents_md_shadowed=AGENTS.override.md"
 
 # --- 6. smoke: prove the copied handlers actually run ---
 #

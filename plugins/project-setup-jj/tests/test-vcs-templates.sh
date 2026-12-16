@@ -36,6 +36,14 @@ grep -qF '### Superpowers overrides' "$CLAUDE" 2>/dev/null \
 fences=$(grep -c '^```bash$' "$CLAUDE" 2>/dev/null)
 [ "$fences" = "1" ] && ok "vcs-claude.md has exactly one bash fence" || bad "bash fence count" "got $fences"
 
+# compose_block would glue the end marker onto a fragment's last line without a trailing newline.
+for f in "$PR"/templates/*.md; do
+  last=$(tail -c1 "$f" | od -An -c | tr -d ' ')
+  prev=$(tail -c2 "$f" | head -c1 | od -An -c | tr -d ' ')
+  [ "$last" = '\n' ] && [ "$prev" != '\n' ] \
+    && ok "$(basename "$f") ends in exactly one newline" || bad "$(basename "$f") trailing newline" "last='$last' prev='$prev'"
+done
+
 # Installer output: marker hash == md5 of the lines strictly between markers.
 P="$(mktemp -d)"; trap 'rm -rf "$P"' EXIT
 OUT=$(bash "$INSTALL" --local "$PR" "$P" 2>&1)

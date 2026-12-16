@@ -239,6 +239,71 @@ else
   bad "claude_md link (hard link)" "hard link detached or twin lacks marker"
 fi
 
+# ---- Case 11: AGENTS.md managed block (Codex + Antigravity read it, not CLAUDE.md) ----
+P=$(newproj)
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+if [ -f "$P/AGENTS.md" ] && grep -qF 'Use jj, not git.' "$P/AGENTS.md" && ! grep -qF 'Claude-specific line.' "$P/AGENTS.md" \
+   && printf '%s\n' "$OUT" | grep -qx 'agents_md=created'; then
+  ok "agents_md 11a: fresh -> shared fragment only, agents_md=created"
+else bad "agents_md 11a" "missing, has Claude text, or wrong summary: $(printf '%s\n' "$OUT" | grep agents_md)"; fi
+AG_BEFORE=$(cat "$P/AGENTS.md")
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+[ "$(cat "$P/AGENTS.md")" = "$AG_BEFORE" ] && printf '%s\n' "$OUT" | grep -qx 'agents_md=unchanged' \
+  && ok "agents_md 11b: re-run byte-identical, agents_md=unchanged" || bad "agents_md 11b" "changed or wrong summary"
+if ! printf '%s\n' "$OUT" | grep -q '^agents_md_shadowed='; then ok "agents_md 11c: no shadow key without AGENTS.override.md"
+else bad "agents_md 11c" "shadow key printed"; fi
+
+P=$(newproj); printf '# Mine\n' > "$P/AGENTS.md"
+bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null
+if head -1 "$P/AGENTS.md" | grep -q '^<!-- jj-project-setup:start' && grep -qx '# Mine' "$P/AGENTS.md"; then
+  ok "agents_md 11d: existing file gets block prepended, content kept"
+else bad "agents_md 11d" "block not first or content lost"; fi
+
+P=$(newproj); { printf '# Top\n'; stale_block 'OLD BODY'; printf '# Bottom\n'; } > "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+if grep -qx '# Top' "$P/AGENTS.md" && grep -qx '# Bottom' "$P/AGENTS.md" && ! grep -qF 'OLD BODY' "$P/AGENTS.md" \
+   && grep -qF 'Use jj, not git.' "$P/AGENTS.md" && printf '%s\n' "$OUT" | grep -qx 'agents_md=updated'; then
+  ok "agents_md 11e: stale block replaced, surroundings intact"
+else bad "agents_md 11e" "not replaced cleanly: $(printf '%s\n' "$OUT" | grep agents_md)"; fi
+
+P=$(newproj)
+printf '<!-- jj-project-setup:start hash:deadbeef -->\nHAND EDITED\n<!-- jj-project-setup:end -->\n' > "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+if printf '%s\n' "$OUT" | grep -qx 'agents_md=kept_edited' && [ -f "$P/AGENTS.md.jj-project-setup.new" ] && grep -qF 'HAND EDITED' "$P/AGENTS.md"; then
+  ok "agents_md 11f: hand-edited block kept, .new written"
+else bad "agents_md 11f" "wrong outcome: $(printf '%s\n' "$OUT" | grep agents_md)"; fi
+
+# 11g/h/i: one file serves both -> written once, with the Claude composition
+agents_same() { # $1=label
+  local out="$OUT" n
+  n=$(grep -c 'jj-project-setup:start' "$P/AGENTS.md")
+  if printf '%s\n' "$out" | grep -qx 'agents_md=same_file_as_claude_md' && grep -qF 'Claude-specific line.' "$P/AGENTS.md" && [ "$n" = 1 ]; then
+    ok "agents_md $1"
+  else bad "agents_md $1" "summary/content wrong (markers=$n): $(printf '%s\n' "$out" | grep agents_md)"; fi
+}
+P=$(newproj); printf '# real\n' > "$P/AGENTS.md"; ln -s AGENTS.md "$P/CLAUDE.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+agents_same "11g: CLAUDE.md -> AGENTS.md symlink, written once"
+[ -L "$P/CLAUDE.md" ] && ok "agents_md 11g: CLAUDE.md still a symlink" || bad "agents_md 11g" "symlink replaced"
+P=$(newproj); printf '# real\n' > "$P/CLAUDE.md"; ln -s CLAUDE.md "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+agents_same "11h: AGENTS.md -> CLAUDE.md symlink, written once"
+[ -L "$P/AGENTS.md" ] && ok "agents_md 11h: AGENTS.md still a symlink" || bad "agents_md 11h" "symlink replaced"
+P=$(newproj); printf '# real\n' > "$P/CLAUDE.md"; ln "$P/CLAUDE.md" "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+agents_same "11i: hard link, written once"
+[ "$P/CLAUDE.md" -ef "$P/AGENTS.md" ] && ok "agents_md 11i: still the same inode" || bad "agents_md 11i" "hard link detached"
+
+P=$(newproj); printf '# override\n' > "$P/AGENTS.override.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+printf '%s\n' "$OUT" | grep -qx 'agents_md_shadowed=AGENTS.override.md' \
+  && ok "agents_md 11j: AGENTS.override.md reported as shadowing" || bad "agents_md 11j" "no shadow key"
+
+P=$(newproj)
+OUT=$(bash "$INSTALL" --local "$PLUG" "$P")
+[ -f "$P/AGENTS.md" ] && printf '%s\n' "$OUT" | grep -qx 'agents_md=created' \
+  && ok "agents_md 11k: --local still writes AGENTS.md" || bad "agents_md 11k" "absent in --local"
+
 # ---- Case 6: malformed existing settings -> abort, no clobber ----
 P=$(newproj); mkdir -p "$P/.claude"
 printf '{not json' > "$P/.claude/settings.local.json"
