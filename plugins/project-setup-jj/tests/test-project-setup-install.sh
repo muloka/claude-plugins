@@ -633,6 +633,36 @@ else
 fi
 rm -rf "$BROKEN"
 
+# Harness smoke (#191): the installed Codex/agy commands are EXECUTED.
+smk() { printf '%s' "$1" | grep '^smoke=' || echo "smoke=none"; }
+P=$(newproj)
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && ok "harness smoke: plain dir passes (no false failure)" || bad "harness smoke" "plain dir: $(smk "$OUT")"
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && ok "harness smoke: .jj checkout passes" || bad "harness smoke" ".jj: $(smk "$OUT")"
+P="$(newproj)/a b"; mkdir -p "$P/.jj"
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && ok "harness smoke: path with a space passes" || bad "harness smoke" "space: $(smk "$OUT")"
+
+BROKEN="$(mktemp -d)"; mkdir -p "$BROKEN/scripts" "$BROKEN/templates"
+cp "$PLUG"/scripts/*.sh "$BROKEN/scripts/"; cp "$PLUG"/templates/* "$BROKEN/templates/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BROKEN/scripts/codex-guard.sh"
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" "$BROKEN" "$P" 2>/dev/null)
+smk "$OUT" | grep -q '^smoke=fail:codex:.*git status' \
+  && ok "harness smoke: allow-everything Codex guard fails" || bad "harness smoke" "codex: $(smk "$OUT")"
+cp "$PLUG"/scripts/codex-guard.sh "$BROKEN/scripts/codex-guard.sh"
+printf '#!/usr/bin/env bash\necho ok\n' > "$BROKEN/scripts/agy-guard.sh"
+P=$(newproj); mkdir "$P/.jj"
+rc=0; OUT=$(bash "$INSTALL" "$BROKEN" "$P" 2>/dev/null) || rc=$?
+smk "$OUT" | grep -q '^smoke=fail:agy:' && [ "$rc" -eq 0 ] \
+  && ok "harness smoke: silent agy guard fails, not fatal" || bad "harness smoke" "agy: $(smk "$OUT") rc=$rc"
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" --local "$BROKEN" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && [ ! -e "$P/.codex" ] && ok "harness smoke: --local checks no harness" || bad "harness smoke" "--local: $(smk "$OUT")"
+rm -rf "$BROKEN"
+
 # ---- Case 12: Codex + agy harness hooks (#191) ----
 cg_count() { jq '[.. | objects | select((.command // "") | contains(".codex/hooks/codex-guard.sh"))] | length' "$1"; }
 P=$(newproj)

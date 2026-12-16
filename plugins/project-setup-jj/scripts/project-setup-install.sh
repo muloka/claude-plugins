@@ -574,6 +574,76 @@ if [ -z "$smoke_fail" ]; then
   fi
 fi
 
+# Codex and agy: run the INSTALLED hook commands the way each harness would
+# (sh -c, payload on stdin, the harness's own cwd) and check the verdicts. Files
+# written and registered prove nothing if the wrapper cannot find or run its
+# guard (#191). Tracked mode only, and only after the Claude checks passed (the
+# first failure is the one reported). Writes nothing: payloads go in on a pipe.
+if [ -z "$smoke_fail" ] && [ "$MODE" = "tracked" ]; then
+  if [ -e "$PROJECT_ROOT/.jj" ]; then sm_jj=yes; else sm_jj=no; fi
+  sm_run() { # <start-dir> <command> <payload>: sets SM_OUT, SM_RC
+    SM_RC=0
+    SM_OUT=$( (cd "$1" && printf '%s' "$3" | sh -c "$2") 2>/dev/null ) || SM_RC=$?
+  }
+  sm_cx_payload() {
+    jq -cn --arg c "$1" --arg d "$PROJECT_ROOT" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c},cwd:$d}'
+  }
+  sm_agy_payload() {
+    jq -cn --arg c "$1" --arg d "$PROJECT_ROOT" \
+      '{toolCall:{name:"run_command",args:{CommandLine:$c}},cwd:$d}'
+  }
+
+  # Codex: select the strict handler by content, never by array position.
+  cx_cmd=$(jq -r '[.hooks.PreToolUse[]?.hooks[]?
+      | select((.command // "") | contains(".codex/hooks/codex-guard.sh"))
+      | select(.onFailure == "block")][0].command // empty' \
+      "$PROJECT_ROOT/.codex/hooks.json" 2>/dev/null) || cx_cmd=""
+  if [ -z "$cx_cmd" ]; then
+    smoke_fail="codex: no strict handler for codex-guard.sh in .codex/hooks.json"
+  else
+    for cx_dir in "" ".codex/hooks"; do
+      cx_from="${cx_dir:-the project root}"
+      sm_run "$PROJECT_ROOT${cx_dir:+/$cx_dir}" "$cx_cmd" "$(sm_cx_payload "git status")"
+      if [ "$sm_jj" = yes ]; then
+        if ! printf '%s' "$SM_OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then
+          smoke_fail="codex: git status not denied from $cx_from (exit $SM_RC)"; break
+        fi
+        sm_run "$PROJECT_ROOT${cx_dir:+/$cx_dir}" "$cx_cmd" "$(sm_cx_payload "jj log")"
+        if [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+          smoke_fail="codex: jj log not allowed from $cx_from (exit $SM_RC)"; break
+        fi
+      elif [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+        smoke_fail="codex: git status blocked outside a jj checkout, from $cx_from (exit $SM_RC)"; break
+      fi
+    done
+  fi
+
+  # agy: the wrapper runs from the directory holding hooks.json (.agents/).
+  # Silence means no objection; "allow" is never acceptable (it auto-approves).
+  if [ -z "$smoke_fail" ]; then
+    agy_cmd=$(jq -r '[."jj-project-setup".PreToolUse[]?.hooks[]?.command][0] // empty' \
+      "$PROJECT_ROOT/.agents/hooks.json" 2>/dev/null) || agy_cmd=""
+    if [ -z "$agy_cmd" ]; then
+      smoke_fail="agy: no jj-project-setup command in .agents/hooks.json"
+    else
+      sm_run "$PROJECT_ROOT/.agents" "$agy_cmd" "$(sm_agy_payload "git status")"
+      if [ "$sm_jj" = yes ]; then
+        if ! printf '%s' "$SM_OUT" | jq -e '.decision == "deny"' >/dev/null 2>&1; then
+          smoke_fail="agy: git status not denied from .agents (exit $SM_RC)"
+        else
+          sm_run "$PROJECT_ROOT/.agents" "$agy_cmd" "$(sm_agy_payload "jj log")"
+          if [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+            smoke_fail="agy: jj log not allowed from .agents (exit $SM_RC)"
+          fi
+        fi
+      elif [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+        smoke_fail="agy: git status blocked outside a jj checkout, from .agents (exit $SM_RC)"
+      fi
+    fi
+  fi
+fi
+
 if [ -n "$smoke_fail" ]; then
   echo "smoke=fail:$smoke_fail"
 else

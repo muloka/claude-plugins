@@ -62,7 +62,10 @@ Read the script's `key=value` summary and confirm to the user what was set up:
 - `harness_dirs_ignored=<list>` (only printed when a directory is ignored) — `.gitignore` excludes `.codex` and/or `.agents`. The files were written, but a fresh clone or jj workspace will not get them, so the guard is absent there. Tell the user which `.gitignore` line to narrow or remove (the script names it on stderr). Do not edit `.gitignore` yourself.
 - `non_colocated=true` (only printed when `.jj` exists and `.git` does not) — see the reminder below.
 - Smoke test — value from `smoke=`. `pass` means the copied handlers parse, are
-  executable, and `jj-session-start.sh` actually ran and emitted valid JSON.
+  executable, `jj-session-start.sh` actually ran and emitted valid JSON, and (tracked
+  mode) the installed Codex and agy hook commands were run and gave the right
+  verdicts. `fail:codex: ...` or `fail:agy: ...` means that harness is unguarded
+  even though its files were written.
   `fail:<reason>` means the install is written and registered but a handler does
   not work — report the reason verbatim rather than the summary word, and do not
   present the setup as ready. This key exists because #88 shipped a handler that
