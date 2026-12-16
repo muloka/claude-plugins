@@ -1,6 +1,6 @@
 # Project Setup Plugin (jj)
 
-Bootstrap jj (Jujutsu) workflow enforcement for any Claude Code project with a single `/project-setup` command.
+Bootstrap jj (Jujutsu) workflow enforcement for Claude Code, Codex and Antigravity with a single `/project-setup` command.
 
 ## Overview
 
@@ -144,7 +144,7 @@ Removes `statusline-jj.sh` and deletes the `statusLine` key from **both** `.clau
 Running `/project-setup` multiple times is safe. It will:
 - Overwrite scripts with the latest version
 - Merge settings without duplicating entries
-- Update the jj section in CLAUDE.md (via markers) without touching other content
+- Update the jj section in CLAUDE.md and AGENTS.md (via markers) without touching other content
 
 ## Other Harnesses (Codex, Antigravity)
 
@@ -161,6 +161,7 @@ Commit these files, like `.claude/settings.json`. Restart each harness after set
 - **agy's guard stays silent when it has no objection.** It never answers `allow`, because in agy that auto-approves the call, so agy's own confirmation still applies to everything the guard lets through.
 - **jj without git colocated.** Both harnesses find the repository root by `.git`. For Codex, add `project_root_markers = [".git", ".jj"]` to `~/.codex/config.toml`. For agy, start sessions from the repo root. The installer reports `non_colocated=true` in this case.
 - **`--local`** skips both harnesses' hooks, but still writes `AGENTS.md`.
+- **A conflicted or emptied guard copy fails closed.** An emptied or conflicted `block-raw-git.sh`, `codex-guard.sh` or `agy-guard.sh` blocks (Codex) or denies (agy) shell commands inside the jj checkout until `/project-setup` is re-run; `check-jj-flags.sh` is advisory and is skipped. The tracked copies are mergeable and jj writes conflict markers into them. A conflicted `.codex/hooks.json` or `.agents/hooks.json` is rejected whole by the harness, so resolve those conflicts before relying on the guard.
 - Unix only.
 
 ## Related Plugins

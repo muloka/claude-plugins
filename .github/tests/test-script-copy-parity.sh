@@ -102,5 +102,24 @@ for name in $DIVERGENT; do
   fi
 done
 
+# This repo dogfoods /project-setup, so its root .codex/hooks/ and .agents/hooks/
+# are installed copies of plugins/project-setup-jj/scripts/<same name>. The sweep
+# above only sees plugins/*/scripts/, so a fix to a source script would leave
+# these copies stale and nothing would say so. Each must match its source.
+for dogfood in .codex/hooks .agents/hooks; do
+  [ -d "$dogfood" ] || continue
+  for copy in "$dogfood"/*.sh; do
+    [ -f "$copy" ] || continue
+    src="plugins/project-setup-jj/scripts/$(basename "$copy")"
+    if [ ! -f "$src" ]; then
+      bad "$copy has no source at $src"
+    elif cmp -s "$copy" "$src"; then
+      ok "$copy matches $src"
+    else
+      bad "$copy has DRIFTED from $src - re-run /project-setup"
+    fi
+  done
+done
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 test "$FAIL" -eq 0

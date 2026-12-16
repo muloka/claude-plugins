@@ -5,8 +5,9 @@ set -euo pipefail
 # Deterministic installer for /project-setup (#78). No jj dependency.
 # Copies the three consumer hook scripts, deep-merges hooks+permissions into the
 # project's settings (replace-by-identity at HOOK granularity; PreCompact by
-# value; permissions union-deduped), installs/updates the CLAUDE.md section
-# (4-case hash logic), and prints a key=value summary. Aborts without any side
+# value; permissions union-deduped), installs/updates the CLAUDE.md and AGENTS.md
+# sections (4-case hash logic), installs the Codex (.codex/) and Antigravity
+# (.agents/) raw-git guard hooks, and prints a key=value summary. Aborts without any side
 # effect if an existing settings file is invalid JSON. bash 3.2-safe.
 #
 # WHERE THE SETTINGS GO (#97)
@@ -93,7 +94,7 @@ RETIRED_SCRIPTS="require-jj-new.sh"
 # nothing on disk — not just leaving the settings file itself unchanged.)
 read_json_or_die() {
   if [ -f "$1" ]; then
-    if ! jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+    if ! jq -se 'length == 1 and (.[0] | type == "object")' "$1" >/dev/null 2>&1; then
       echo "ERROR: $1 exists but is not a JSON object; refusing to overwrite." >&2
       exit 1
     fi
@@ -136,8 +137,8 @@ if [ "$MODE" = "tracked" ]; then
         ((.hooks.PreToolUse // [])
           | map(.hooks = ((.hooks // []) | map(select(((.command // "") | contains(".codex/hooks/codex-guard.sh")) | not))))
           | map(select((.hooks | length) > 0)))
-        + $t[0].hooks.PreToolUse)')
-  AGY_MERGED=$(printf '%s' "$agy_base" | jq --slurpfile t "$TEMPLATES/agy-hooks.json" '. + $t[0]')
+        + $t[0].hooks.PreToolUse)' 2>/dev/null) || { echo "ERROR: $CODEX_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
+  AGY_MERGED=$(printf '%s' "$agy_base" | jq --slurpfile t "$TEMPLATES/agy-hooks.json" '. + $t[0]' 2>/dev/null) || { echo "ERROR: $AGY_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
   if [ -f "$CODEX_JSON" ]; then codex_outcome="merged"; else codex_outcome="created"; fi
   if [ -f "$AGY_JSON" ]; then agy_outcome="merged"; else agy_outcome="created"; fi
 fi
@@ -454,7 +455,9 @@ START_RE='^[[:space:]]*<!--[[:space:]]*jj-project-setup:start'
 END_RE='^[[:space:]]*<!--[[:space:]]*jj-project-setup:end'
 
 # install_managed_block <target> <block-file>
-# Echoes one of created|unchanged|updated|kept_edited. The fresh hash is read
+# Echoes one of created|unchanged|updated|kept_edited|write_failed (the write's
+# own error is on stderr; this runs inside $(...) where set -e is off, so every
+# write must report its own failure). The fresh hash is read
 # from the block file's own marker.
 #
 # Writes IN PLACE: the new content is built in "$target.tmp" and then copied
@@ -465,7 +468,7 @@ install_managed_block() {
   imb_target="$1"; imb_block="$2"
   tmpl_hash=$(head -1 "$imb_block" | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
   if [ ! -f "$imb_target" ]; then
-    cat "$imb_block" > "$imb_target"
+    cat "$imb_block" > "$imb_target" || { echo "write_failed"; return 0; }
     echo "created"
   elif grep -qE "$START_RE" "$imb_target"; then
     installed_hash=$(grep -E "$START_RE" "$imb_target" | head -1 | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
@@ -485,7 +488,7 @@ install_managed_block() {
       # is the contract for "nothing was".
       body_hash=$(sed -n "$((s_line+1)),$((e_line-1))p" "$imb_target" | md5hash)
       if [ -n "$installed_hash" ] && [ "$body_hash" != "$installed_hash" ]; then
-        cp "$imb_block" "$imb_target.jj-project-setup.new"
+        cp "$imb_block" "$imb_target.jj-project-setup.new" || { echo "write_failed"; return 0; }
         echo "kept_edited"
       else
         # The prefix slice must be skipped entirely when the marker is on line 1.
@@ -500,14 +503,16 @@ install_managed_block() {
           [ "$s_line" -gt 1 ] && sed -n "1,$((s_line-1))p" "$imb_target"
           cat "$imb_block"
           sed -n "$((e_line+1)),\$p" "$imb_target"
-        } > "$imb_target.tmp"
-        cat "$imb_target.tmp" > "$imb_target"; rm -f "$imb_target.tmp"
+        } > "$imb_target.tmp" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+        cat "$imb_target.tmp" > "$imb_target" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+        rm -f "$imb_target.tmp"
         echo "updated"
       fi
     fi
   else
-    { cat "$imb_block"; echo; cat "$imb_target"; } > "$imb_target.tmp"
-    cat "$imb_target.tmp" > "$imb_target"; rm -f "$imb_target.tmp"
+    { cat "$imb_block"; echo; cat "$imb_target"; } > "$imb_target.tmp" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+    cat "$imb_target.tmp" > "$imb_target" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+    rm -f "$imb_target.tmp"
     echo "updated"
   fi
 }

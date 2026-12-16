@@ -72,9 +72,19 @@ claude_payload=$(printf '%s' "$input" | jq -c --arg cwd "$pcwd" '{cwd:$cwd,tool_
 
 guards="$(cd "$(dirname "$0")" && pwd)"
 
+# An emptied or conflict-marked tracked copy can parse as a no-op and silently
+# allow, so inside jj it is a deny (advisory check-jj-flags.sh: skipped).
+unusable() { [ ! -s "$1" ] || grep -qE '^(<{7,}|>{7,})( |$)' "$1"; }
+if unusable "$0"; then
+  deny_reason "jj guard: agy-guard.sh is empty or has conflict markers - re-run /project-setup"
+fi
+
 # Strict guard: must exit 0 and print nothing or a Claude-shaped deny.
 if [ ! -f "$guards/block-raw-git.sh" ]; then
   deny_reason "jj guard: block-raw-git.sh not found next to agy-guard.sh - re-run /project-setup"
+fi
+if unusable "$guards/block-raw-git.sh"; then
+  deny_reason "jj guard: block-raw-git.sh is empty or has conflict markers - re-run /project-setup"
 fi
 out=$(printf '%s' "$claude_payload" | bash "$guards/block-raw-git.sh" 2>/dev/null)
 rc=$?
@@ -86,7 +96,7 @@ if [ -n "$out" ]; then
 fi
 
 # Advisory guard: only a clean, parseable deny counts; everything else is ignored.
-if [ -f "$guards/check-jj-flags.sh" ]; then
+if [ -f "$guards/check-jj-flags.sh" ] && ! unusable "$guards/check-jj-flags.sh"; then
   out=$(printf '%s' "$claude_payload" | bash "$guards/check-jj-flags.sh" 2>/dev/null)
   if [ $? -eq 0 ] && [ -n "$out" ]; then
     reason=$(printf '%s' "$out" | jq -er 'select(.hookSpecificOutput.permissionDecision == "deny") | .hookSpecificOutput.permissionDecisionReason | select(type == "string" and length > 0)' 2>/dev/null)

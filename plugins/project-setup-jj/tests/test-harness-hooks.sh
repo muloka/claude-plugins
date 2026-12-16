@@ -164,6 +164,45 @@ run_cx "$CX_ADV" "$ADV" "$(codex_payload "jj log" "$ADV")"
 run_cx "$CX_ADV" "$ADV" '{not json'
 [ "$RC" -eq 0 ] && [ -z "$OUT" ]; check "codex advisory: malformed stdin -> rc 0, silent" $?
 
+# an emptied or conflicted tracked guard copy must not open the wall (strict
+# blocks inside jj; advisory and plain git never block)
+# conflict_at <file> <line>: insert a jj-style conflict hunk after that line.
+conflict_at() {
+  awk -v n="$2" '{ print } NR == n { print "<<<<<<< Conflict 1 of 1"; print "%%%%%%% Changes from base to side #1"; print "+++++++ Contents of side #2"; print ">>>>>>> Conflict 1 of 1 ends" }' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+EZ="$(make_fixture emptyg jj)"
+: > "$EZ/.codex/hooks/block-raw-git.sh"
+run_cx "$CX_STRICT" "$EZ" "$(codex_payload "git status" "$EZ")"
+[ "$RC" -eq 2 ] && [ -n "$ERR" ] && [ -z "$OUT" ]; check "codex strict: zero-byte guard -> rc 2 + stderr" $?
+CF="$(make_fixture conflictg jj)"
+conflict_at "$CF/.codex/hooks/block-raw-git.sh" 100
+run_cx "$CX_STRICT" "$CF" "$(codex_payload "git status" "$CF")"
+[ "$RC" -eq 2 ] && [ -n "$ERR" ] && [ -z "$OUT" ]; check "codex strict: conflicted guard -> rc 2 + stderr" $?
+case "$ERR" in *"re-run /project-setup"*) r=0 ;; *) r=1 ;; esac
+check "codex strict: conflicted-guard stderr names re-run /project-setup" $r
+CW="$(make_fixture conflictw jj)"
+conflict_at "$CW/.codex/hooks/codex-guard.sh" "$(grep -n 'unusable "\$0"' "$CW/.codex/hooks/codex-guard.sh" | head -1 | cut -d: -f1)"
+run_cx "$CX_STRICT" "$CW" "$(codex_payload "git status" "$CW")"
+[ "$RC" -eq 2 ] && [ -z "$OUT" ]; check "codex strict: conflicted wrapper itself -> rc 2" $?
+CA="$(make_fixture conflictadv jj)"
+conflict_at "$CA/.codex/hooks/check-jj-flags.sh" 20
+run_cx "$CX_ADV" "$CA" "$(codex_payload "jj log" "$CA")"
+[ "$RC" -eq 0 ] && [ -z "$OUT" ]; check "codex advisory: conflicted guard -> rc 0, silent" $?
+EP="$(make_fixture emptyplain plain)"
+: > "$EP/.codex/hooks/block-raw-git.sh"
+run_cx "$CX_STRICT" "$EP" "$(codex_payload "git status" "$EP")"
+[ "$RC" -eq 0 ] && [ -z "$OUT" ]; check "codex: plain git, zero-byte guard -> rc 0, silent" $?
+
+# a zero-byte installed codex-guard.sh: the strict locator must not exec it
+ZW="$(make_fixture emptywrap jj)"
+: > "$ZW/.codex/hooks/codex-guard.sh"
+run_cx "$CX_STRICT" "$ZW" "$(codex_payload "git status" "$ZW")"
+[ "$RC" -eq 2 ] && [ -n "$ERR" ]; check "codex strict: zero-byte codex-guard.sh -> rc 2" $?
+ZP="$(make_fixture emptywrapplain plain)"
+: > "$ZP/.codex/hooks/codex-guard.sh"
+run_cx "$CX_STRICT" "$ZP" "$(codex_payload "git status" "$ZP")"
+[ "$RC" -eq 0 ] && [ -z "$OUT" ]; check "codex: plain git, zero-byte codex-guard.sh -> rc 0, silent" $?
+
 # --- Antigravity ----------------------------------------------------------
 echo "# antigravity"
 AGY_TPL="$TEMPLATES/agy-hooks.json"
@@ -243,6 +282,30 @@ rm "$PW/.agents/hooks/agy-guard.sh"
 run_agy "$PW" "$(agy_payload "git status" "$PW")"; agy_silent; check "agy wrapper: plain git, adapter removed -> silent" $?
 printf '#!/usr/bin/env bash\necho hello\n' > "$PW/.agents/hooks/agy-guard.sh"
 run_agy "$PW" "$(agy_payload "git status" "$PW")"; agy_silent; check "agy wrapper: plain git, adapter prints hello -> silent" $?
+
+# an emptied or conflicted tracked guard copy denies inside jj (adapter
+# speaks); a conflicted advisory guard is skipped; plain git is untouched
+AZ="$(make_fixture agyempty jj agy)"
+: > "$AZ/.agents/hooks/block-raw-git.sh"
+run_agy "$AZ" "$(agy_payload "jj log" "$AZ")"; agy_deny "$ADAPTER"; check "agy: zero-byte block-raw-git -> deny" $?
+AC="$(make_fixture agyconf jj agy)"
+conflict_at "$AC/.agents/hooks/block-raw-git.sh" 100
+run_agy "$AC" "$(agy_payload "jj log" "$AC")"; agy_deny "$ADAPTER"; check "agy: conflicted block-raw-git -> deny" $?
+case "$OUT" in *"re-run /project-setup"*) r=0 ;; *) r=1 ;; esac
+check "agy: conflicted-guard reason names re-run /project-setup" $r
+AS="$(make_fixture agyconfself jj agy)"
+conflict_at "$AS/.agents/hooks/agy-guard.sh" "$(( $(grep -n 'unusable "\$0"' "$AS/.agents/hooks/agy-guard.sh" | head -1 | cut -d: -f1) + 2 ))"
+run_agy "$AS" "$(agy_payload "jj log" "$AS")"; agy_deny "$ADAPTER"; check "agy: conflicted adapter itself -> deny (self-check)" $?
+AF="$(make_fixture agyconfadv jj agy)"
+conflict_at "$AF/.agents/hooks/check-jj-flags.sh" 20
+run_agy "$AF" "$(agy_payload "git status" "$AF")"; agy_deny "$GITWALL"; check "agy: conflicted check-jj-flags, git status still git-walled" $?
+run_agy "$AF" "$(agy_payload "jj log" "$AF")"; agy_silent; check "agy: conflicted check-jj-flags, jj log silent" $?
+AE="$(make_fixture agyemptyplain plain agy)"
+: > "$AE/.agents/hooks/block-raw-git.sh"
+run_agy "$AE" "$(agy_payload "git status" "$AE")"; agy_silent; check "agy: plain git, zero-byte guard -> silent" $?
+AM="$(make_fixture agymissing jj agy)"
+rm "$AM/.agents/hooks/block-raw-git.sh"
+run_agy "$AM" "$(agy_payload "jj log" "$AM")"; agy_deny "$ADAPTER"; check "agy: block-raw-git.sh missing -> deny" $?
 
 # advisory guard failure never blocks
 AD="$(make_fixture agyadv jj agy)"

@@ -323,7 +323,7 @@ if bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null 2>&1; then bad "malform
 # scripts were copied. Each body must be refused with nothing on disk changed.
 for mode in "--local:.claude/settings.local.json" "tracked:.claude/settings.json"; do
   flag=${mode%%:*}; rel=${mode#*:}; [ "$flag" = tracked ] && flag=""
-  for body in '[]' 'null' '"s"' '42' ''; do
+  for body in '[]' 'null' '"s"' '42' '' '{} {}'; do
     P=$(newproj); mkdir -p "$P/.claude"
     printf '%s' "$body" > "$P/$rel"
     BEFORE=$(cat "$P/$rel")
@@ -707,15 +707,37 @@ else bad "harness 12c" "$(cat "$P/.codex/hooks.json")"; fi
 [ "$(jq 'has("mine") and has("jj-project-setup")' "$P/.agents/hooks.json")" = true ] && ok "harness 12c: agy 'mine' hook kept" || bad "harness 12c" "agy mine lost"
 
 # 12d: invalid hook files abort, nothing written
-for pair in '.codex/hooks.json:{bad' '.agents/hooks.json:[]'; do
+for pair in '.codex/hooks.json:{bad' '.agents/hooks.json:[]' '.codex/hooks.json:{} {}' '.agents/hooks.json:{} {}'; do
   f="${pair%%:*}"; content="${pair#*:}"
   P=$(newproj); mkdir -p "$P/$(dirname "$f")"; printf '%s' "$content" > "$P/$f"
   rc=0; bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -ne 0 ] && [ ! -e "$P/.claude/hooks" ] && [ ! -e "$P/CLAUDE.md" ] && [ ! -e "$P/AGENTS.md" ] \
+  if [ "$rc" -eq 1 ] && [ ! -e "$P/.claude/hooks" ] && [ ! -e "$P/CLAUDE.md" ] && [ ! -e "$P/AGENTS.md" ] \
      && { if [ "$f" = ".agents/hooks.json" ]; then [ ! -e "$P/.codex" ]; else [ ! -e "$P/.agents" ]; fi; }; then
     ok "harness 12d: invalid $f aborts (rc=$rc), nothing written"
   else bad "harness 12d" "$f: rc=$rc, wrote something"; fi
 done
+
+# 12d': valid JSON object of the wrong shape: exit 1, names the file, nothing written
+for pair in '.codex/hooks.json:{"hooks":[]}' '.codex/hooks.json:{"hooks":{"PreToolUse":[{"hooks":[{"command":5}]}]}}'; do
+  f="${pair%%:*}"; content="${pair#*:}"
+  P=$(newproj); mkdir -p "$P/$(dirname "$f")"; printf '%s' "$content" > "$P/$f"
+  rc=0; bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>"$P/err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF "$f" "$P/err" && [ "$(cat "$P/$f")" = "$content" ] \
+     && [ ! -e "$P/.claude/hooks" ] && [ ! -e "$P/CLAUDE.md" ] && [ ! -e "$P/AGENTS.md" ]; then
+    ok "harness 12d': wrong-shape $f -> rc 1, names the file, nothing written"
+  else bad "harness 12d'" "$f: rc=$rc err=$(head -c 200 "$P/err")"; fi
+done
+
+# 12i: a managed-block write that fails is reported, not claimed
+P=$(newproj); printf 'mine\n' > "$P/AGENTS.md"; chmod 444 "$P/AGENTS.md"
+if [ -w "$P/AGENTS.md" ]; then
+  echo "  SKIP: harness 12i (file still writable, running as root?)"
+else
+  OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+  printf '%s\n' "$OUT" | grep -qx 'agents_md=write_failed' && [ "$(cat "$P/AGENTS.md")" = mine ] \
+    && ok "harness 12i: read-only AGENTS.md -> agents_md=write_failed" || bad "harness 12i" "summary: $OUT"
+fi
+chmod 644 "$P/AGENTS.md"
 
 # 12e: --local
 P=$(newproj)

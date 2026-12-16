@@ -50,6 +50,12 @@ fail() {
   exit 2
 }
 
+# The tracked guard copies are mergeable, and jj materialises a conflict as
+# markers in the file; an emptied or conflicted copy can parse as a no-op and
+# silently allow. Treat either as a failure (strict blocks, advisory allows).
+unusable() { [ ! -s "$1" ] || grep -qE '^(<{7,}|>{7,})( |$)' "$1"; }
+unusable "$0" && fail "codex-guard.sh is empty or has conflict markers - re-run /project-setup"
+
 [ -n "$guard_name" ] || fail "no guard script named"
 
 command -v jq >/dev/null 2>&1 || fail "jq not found, cannot evaluate the command"
@@ -62,6 +68,9 @@ fi
 
 guard="$(cd "$(dirname "$0")" && pwd)/$guard_name"
 [ -f "$guard" ] || fail "$guard_name not found next to codex-guard.sh"
+if unusable "$guard"; then
+  fail "$guard_name is empty or has conflict markers - re-run /project-setup"
+fi
 
 # block-raw-git.sh gates on the payload's .cwd, but this wrapper gated on $PWD
 # above. If the two disagree the wall silently opens: a relative cwd ("x", ".")
