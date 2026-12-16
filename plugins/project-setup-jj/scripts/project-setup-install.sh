@@ -38,22 +38,31 @@ set -euo pipefail
 # documented design and is union-deduped, so a duplicate there is harmless.
 
 MODE="tracked"
-POSITIONAL=""
+USAGE='usage: project-setup-install.sh [--local] <plugin-root> <project-root>'
+# Positionals are kept as separate words (never re-split): a project path may
+# contain a space.
+PLUGIN_ROOT=""; PROJECT_ROOT=""; npos=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --local) MODE="local"; shift ;;
     --) shift; break ;;
     -*) printf 'unknown option: %s\n' "$1" >&2
-        printf 'usage: project-setup-install.sh [--local] <plugin-root> <project-root>\n' >&2
+        printf '%s\n' "$USAGE" >&2
         exit 64 ;;
-    *) POSITIONAL="$POSITIONAL $1"; shift ;;
+    *) npos=$((npos+1))
+       case "$npos" in 1) PLUGIN_ROOT="$1" ;; 2) PROJECT_ROOT="$1" ;; esac
+       shift ;;
   esac
 done
-# shellcheck disable=SC2086
-set -- $POSITIONAL
-
-PLUGIN_ROOT="${1:?usage: project-setup-install.sh [--local] <plugin-root> <project-root>}"
-PROJECT_ROOT="${2:?usage: project-setup-install.sh [--local] <plugin-root> <project-root>}"
+while [ $# -gt 0 ]; do   # anything after `--`
+  npos=$((npos+1))
+  case "$npos" in 1) PLUGIN_ROOT="$1" ;; 2) PROJECT_ROOT="$1" ;; esac
+  shift
+done
+if [ -z "$PLUGIN_ROOT" ] || [ -z "$PROJECT_ROOT" ]; then
+  printf '%s\n' "$USAGE" >&2
+  exit 1
+fi
 
 SRC="$PLUGIN_ROOT/scripts"
 TEMPLATES="$PLUGIN_ROOT/templates"
@@ -104,6 +113,35 @@ if [ "$MODE" = "tracked" ]; then
   if [ -f "$SETTINGS_TRACKED" ]; then tracked_outcome="merged"; else tracked_outcome="created"; fi
 fi
 
+# Codex and agy hook files (tracked mode only). Validated AND merged here, before
+# any side effect, so a bad .agents/hooks.json leaves .claude/, CLAUDE.md and
+# AGENTS.md untouched too. The merges are computed now and written in step 2b.
+#
+# Codex: our handlers are identified by a command containing
+# .codex/hooks/codex-guard.sh. Every PreToolUse group loses them, groups left
+# empty are dropped, and the template's group is appended — so the user's own
+# handlers, even ones sharing a group with a stale copy of ours, survive, and a
+# re-run replaces ours without duplicating it. agy: the template's only key,
+# "jj-project-setup", replaces itself; every other key is the user's.
+CODEX_MERGED=""; AGY_MERGED=""
+codex_outcome="skipped"; agy_outcome="skipped"
+if [ "$MODE" = "tracked" ]; then
+  CODEX_JSON="$PROJECT_ROOT/.codex/hooks.json"
+  AGY_JSON="$PROJECT_ROOT/.agents/hooks.json"
+  codex_base=$(read_json_or_die "$CODEX_JSON")
+  agy_base=$(read_json_or_die "$AGY_JSON")
+  CODEX_MERGED=$(printf '%s' "$codex_base" | jq --slurpfile t "$TEMPLATES/codex-hooks.json" '
+    .hooks = (.hooks // {})
+    | .hooks.PreToolUse = (
+        ((.hooks.PreToolUse // [])
+          | map(.hooks = ((.hooks // []) | map(select(((.command // "") | contains(".codex/hooks/codex-guard.sh")) | not))))
+          | map(select((.hooks | length) > 0)))
+        + $t[0].hooks.PreToolUse)')
+  AGY_MERGED=$(printf '%s' "$agy_base" | jq --slurpfile t "$TEMPLATES/agy-hooks.json" '. + $t[0]')
+  if [ -f "$CODEX_JSON" ]; then codex_outcome="merged"; else codex_outcome="created"; fi
+  if [ -f "$AGY_JSON" ]; then agy_outcome="merged"; else agy_outcome="created"; fi
+fi
+
 # --- 0b. tracked mode requires .gitignore not to exclude the .claude DIRECTORY ---
 # git (and jj) cannot re-include a file whose parent directory is excluded, so a
 # blanket `.claude/` makes `!.claude/settings.json` inert — measured on jj 0.43.0:
@@ -116,8 +154,11 @@ fi
 # installer could do in someone else's repository, so it refuses and explains.
 #
 # Abort BEFORE the copy loop: no scripts, no settings, no CLAUDE.md edit.
-if [ "$MODE" = "tracked" ] && [ -f "$PROJECT_ROOT/.gitignore" ]; then
-  blanket=""
+# blanket_ignore_rule <dir>: echoes the first .gitignore line that excludes the
+# DIRECTORY <dir> itself (nothing if none, or no .gitignore).
+blanket_ignore_rule() {
+  bir_d="$1"
+  [ -f "$PROJECT_ROOT/.gitignore" ] || return 0
   while IFS= read -r gi_line || [ -n "$gi_line" ]; do
     gi_line="${gi_line%$'\r'}"
     # trim trailing whitespace; leading whitespace is not meaningful in gitignore
@@ -130,13 +171,30 @@ if [ "$MODE" = "tracked" ] && [ -f "$PROJECT_ROOT/.gitignore" ]; then
     case "$gi_line" in
       ''|'#'*) continue ;;
       # Every spelling that excludes the DIRECTORY itself. Matching only the
-      # literal `.claude/` would let the same trap through in four other forms.
-      '.claude/'|'.claude'|'/.claude/'|'/.claude'|'.claude/**'|'/.claude/**')
-        blanket="$gi_line"; break ;;
+      # literal `<dir>/` would let the same trap through in four other forms.
+      "$bir_d/"|"$bir_d"|"/$bir_d/"|"/$bir_d"|"$bir_d/**"|"/$bir_d/**")
+        echo "$gi_line"; return 0 ;;
     esac
   done < "$PROJECT_ROOT/.gitignore"
+  return 0
+}
 
-  if [ -n "$blanket" ]; then
+harness_ignored=""
+if [ "$MODE" = "tracked" ]; then
+  blanket=$(blanket_ignore_rule .claude)
+  for hd in .codex .agents; do
+    hr=$(blanket_ignore_rule "$hd")
+    if [ -n "$hr" ]; then
+      harness_ignored="${harness_ignored:+$harness_ignored,}$hd"
+      harness_rules="${harness_rules:-}  $hd: \"$hr\"
+"
+    fi
+  done
+else
+  blanket=""
+fi
+
+if [ -n "$blanket" ]; then
     cat >&2 <<EOF
 ERROR: .gitignore excludes the .claude directory ("$blanket"), so a tracked
        .claude/settings.json can never be committed. Nothing was changed.
@@ -156,7 +214,6 @@ Then re-run /project-setup. Or, to keep everything untracked as before:
   /project-setup --local
 EOF
     exit 3
-  fi
 fi
 
 # --- 1. dirs + copy the consumer hook scripts ---
@@ -294,6 +351,31 @@ fi
 echo "mode=$MODE"
 echo "settings=$settings_outcome"
 echo "settings_tracked=$tracked_outcome"
+
+# --- 2b. Codex + Antigravity floor (#191) ---
+# Tracked mode only: these are repo-level files, and --local writes nothing
+# tracked. The two guard wrappers fail closed inside a jj checkout; the shared
+# block-raw-git.sh / check-jj-flags.sh are copied beside each so a harness reads
+# only its own directory. Merges were computed in the prelude.
+if [ "$MODE" = "tracked" ]; then
+  mkdir -p "$PROJECT_ROOT/.codex/hooks" "$PROJECT_ROOT/.agents/hooks"
+  for s in block-raw-git.sh check-jj-flags.sh codex-guard.sh; do
+    cp "$SRC/$s" "$PROJECT_ROOT/.codex/hooks/$s"; chmod +x "$PROJECT_ROOT/.codex/hooks/$s"
+  done
+  for s in block-raw-git.sh check-jj-flags.sh agy-guard.sh; do
+    cp "$SRC/$s" "$PROJECT_ROOT/.agents/hooks/$s"; chmod +x "$PROJECT_ROOT/.agents/hooks/$s"
+  done
+  printf '%s\n' "$CODEX_MERGED" > "$CODEX_JSON"
+  printf '%s\n' "$AGY_MERGED" > "$AGY_JSON"
+  if [ -n "$harness_ignored" ]; then
+    {
+      echo "NOTE: .gitignore excludes a directory the Codex/Antigravity guard lives in:"
+      printf '%s' "$harness_rules"
+      echo "The files were written, but a fresh clone or jj workspace will NOT get them,"
+      echo "so the guard is absent there. Narrow or remove that .gitignore line, then re-run."
+    } >&2
+  fi
+fi
 
 # --- 3. legacy cleanup: retire .claude/scripts/ ---
 # Runs AFTER the settings write, deliberately. Until settings point at the new
@@ -450,6 +532,12 @@ fi
 echo "agents_md=$agents_outcome"
 # Codex reads AGENTS.override.md INSTEAD of AGENTS.md, so our block is invisible there.
 [ -e "$PROJECT_ROOT/AGENTS.override.md" ] && echo "agents_md_shadowed=AGENTS.override.md"
+echo "codex_hooks=$codex_outcome"
+echo "agy_hooks=$agy_outcome"
+[ -z "$harness_ignored" ] || echo "harness_dirs_ignored=$harness_ignored"
+if [ -e "$PROJECT_ROOT/.jj" ] && [ ! -e "$PROJECT_ROOT/.git" ]; then
+  echo "non_colocated=true"
+fi
 
 # --- 6. smoke: prove the copied handlers actually run ---
 #
