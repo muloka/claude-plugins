@@ -1,10 +1,12 @@
 # Workspace Plugin (jj)
 
-Wave-based parallel orchestration with spec review gates for jj (Jujutsu) repositories.
+Side-thread workspaces and serial subagent-driven development for jj (Jujutsu) repositories.
 
 ## Overview
 
-Provides the **kaisen** skill — a parallel task orchestrator that dispatches subagents to isolated jj workspaces, gates each wave with a test + peer review pass, then reunifies results into a single change. The jj-native replacement for superpowers' `subagent-driven-development`. Workspace hooks are installed by `/project-setup` from the [project-setup-jj](../project-setup-jj) plugin.
+Provides `/workspace-list`, the jj-native replacements for the helper scripts superpowers' `subagent-driven-development` would otherwise run through git ([below](#serial-sdd-shims-for-the-superpowers-scripts)), and the guidance for running side threads in jj workspaces. Workspace hooks are installed by `/project-setup` from the [project-setup-jj](../project-setup-jj) plugin.
+
+**The kaisen parallel orchestrator has been retired.** It saw little use, and its abort restored the whole repository, which with other sessions open took their later work away too. Run plans with superpowers' `subagent-driven-development`, as below.
 
 **For side threads, the default door is `jjtab`** — a shell function ([below](#side-threads-which-door-to-use)) that makes a jj workspace beside the repo and launches plain `claude` in it, with no harness guard. `claude --worktree` and `EnterWorktree` still work in jj repos through the hooks, but a session started that way is guarded (no `jj git` inside until it leaves); keep them for throwaway spikes and for isolation you need *from inside* a session. `/finish` is the safety net when one of those turns into PR work anyway.
 
@@ -31,7 +33,6 @@ Workspace hooks are installed automatically by `/project-setup` from the [projec
 
 | Command | Description |
 |---------|-------------|
-| `/kaisen [plan-file] [--skip-review] [--merge-order auto\|task-1,task-2,...]` | Execute a plan using wave-based parallel orchestration with spec review gates |
 | `/workspace-list` | List all jj workspaces with JSON output |
 
 ## Usage
@@ -58,7 +59,6 @@ claude --worktree spike-auth
 | New tab, throwaway spike that will never push | `claude --worktree <name>` — the WorktreeCreate hook makes the workspace | yes |
 | Already inside a session and need isolation now | ask Claude to enter a worktree (native `EnterWorktree` → same hook; it cannot enter a `jjtab` workspace) | yes |
 | In a guarded workspace and it turned into PR work | `/finish` leaves the worktree for you (commit-commands-jj 0.20+); otherwise `ExitWorktree` with keep, then push from the main checkout — bookmarks and changes are repo-global. One-way: the session finishes in the main checkout | lifted |
-| Parallel agent execution of a plan | `/kaisen` — the skill manages workspaces itself | none |
 
 `jjtab` is a terminal door only: it ends by launching `claude`, so Claude cannot route itself there mid-session — which is why the in-session row exists and why `/finish` handles the guarded case.
 
@@ -93,7 +93,7 @@ jjtab() {
 
 Finish a side thread with `/finish` in-session, or manually: `jj workspace forget <name>` from the main checkout, then remove the directory.
 
-Keep that order. In a colocated repo, jj 0.46+ makes every new workspace a Git worktree too, and `jj workspace forget` unlinks that worktree only while the directory still exists. Delete the directory first and the forget still succeeds, but Git keeps the worktree registered. The next `jjtab <name>` then fails with *"is a missing but already registered worktree"*. The WorktreeCreate/Remove hooks clear this for the paths they make. Nothing clears it for a `jjtab` directory, or for a kaisen workspace (kaisen runs `jj workspace add` itself).
+Keep that order. In a colocated repo, jj 0.46+ makes every new workspace a Git worktree too, and `jj workspace forget` unlinks that worktree only while the directory still exists. Delete the directory first and the forget still succeeds, but Git keeps the worktree registered. The next `jjtab <name>` then fails with *"is a missing but already registered worktree"*. The WorktreeCreate/Remove hooks clear this for the paths they make. Nothing clears it for a `jjtab` directory.
 
 ## Requirements
 
@@ -104,36 +104,9 @@ Keep that order. In a colocated repo, jj 0.46+ makes every new workspace a Git w
 
 Workspaces are cleaned up automatically when you exit a session and choose to remove the worktree. For manual cleanup of stale workspaces, use the `/clean_stale` command from the [commit-commands-jj](../commit-commands-jj) plugin.
 
-## Kaisen Skill
-
-Wave-based parallel workspace orchestration — fan out tasks to isolated jj workspaces, gate each wave on a test + peer review pass, then fan in the review-approved results.
-
-```
-PLAN → per wave: 🪭 Fan out → Collect → Review (test + peer review) → 🔥 Fan in → next wave or report
-```
-
-**Usage:** Triggered automatically when `subagent-driven-development` runs in a jj repo, or directly:
-
-- "Fan out these 3 tasks into parallel workspaces"
-- "Run these tasks in parallel with isolation"
-- "Dispatch subagents for these independent tasks"
-
-**Dual-topology handling:** jj workspaces share a single DAG. Concurrent subagents may auto-chain (building on each other's commits) or create independent branches. Kaisen detects which pattern occurred and handles both:
-
-- **Auto-chained:** Content already merged — skip squash, optionally `jj parallelize` for clean history
-- **Independent branches:** Squash each into `@`, smallest diff first (by files touched)
-
-Override merge order with `--merge-order task-3,task-1,task-2`. Skip the REVIEW phase (cleanup straight to FAN IN, no test + peer review) with `--skip-review`.
-
-**Failure handling:** Partial success is preserved. Failed workspaces stay alive for inspection via `/workspace-list`.
-
-**Change-ID based fan-in:** Subagents report their change ID and workspace directory name (`basename $PWD`) before returning. Fan-in uses change IDs (not workspace revsets) because the orchestrator cleans up workspaces after review, before it runs squash.
-
-See [design spec](../../docs/specs/2026-07-15-kaisen-rename-and-collision-design.md) for full details.
-
 ## Serial SDD: shims for the superpowers scripts
 
-Kaisen is for plans whose tasks are independent. A **serial** plan — tasks strictly ordered, or repeatedly touching the same files — gets nothing from waves of one task each, so the right tool there is superpowers' own `subagent-driven-development`, run in the default workspace.
+Run plans with superpowers' own `subagent-driven-development`, in the default workspace, one task at a time.
 
 Two of that skill's helper scripts shell out to `git` and are denied by `block-raw-git.sh`, the PreToolUse hook project-setup-jj registers in its plugin manifest — so it fires in every jj repo where the plugin is enabled, not through per-project settings anyone can toggle. These are drop-in replacements:
 

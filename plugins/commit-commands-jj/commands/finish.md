@@ -105,10 +105,10 @@ What would you like to do?
 
    | Option | Why it must leave the worktree |
    |---|---|
-   | 1 push + PR | `jj git push`, `jj git fetch`, `jj git push --deleted` are all refused inside |
+   | 1 push + PR | `jj git push` (the push that deletes the branch included) and `jj git fetch` are all refused inside |
    | 2 merge into trunk locally | its step 1 `jj git fetch` is refused inside |
    | 3 keep | nothing to do — does **not** leave |
-   | 4 discard | `jj git push --deleted` is refused inside if the bookmark was pushed; and even unpushed, forgetting a workspace from inside it leaves this session with no working copy (`jj status` → *No working copy*), unable to run the recovery it just handed back |
+   | 4 discard | pushing the bookmark's deletion is refused inside if the bookmark was pushed; and even unpushed, forgetting a workspace from inside it leaves this session with no working copy (`jj status` → *No working copy*), unable to run the recovery it just handed back |
 
 A durable root (a `jjtab` sibling directory, or anything else) never triggers
 this step: there is no guard there.
@@ -153,8 +153,7 @@ this step: there is no guard there.
    anything back, run `jj git remote list` once as a probe (read-only, needs
    no bookmark, and is refused if and only if the guard is active — do not
    use `jj git fetch` here: when a remote branch backing the change is
-   already gone, a fetch abandons the change before Option 4 has captured
-   its restore point). If it runs, this session is not guarded — continue the option normally from
+   already gone, a fetch abandons the change before any option has run). If it runs, this session is not guarded — continue the option normally from
    here, and in Step 5 treat the workspace as one Step 3.5 did not leave
    (Step 5.2 applies; Step 5.0 does not). If it is refused, hand back as
    follows. Run every step the guard permits yourself (the
@@ -165,8 +164,8 @@ this step: there is no guard there.
      heredoc (a compound command — also refused).
    - Option 2: `jj git fetch`; continue with its steps 2–5 once the user
      reports it ran.
-   - Option 4: `jj git push --deleted`, only if the user asked for the remote
-     branch to go.
+   - Option 4: `jj git push --bookmark <name>`, which pushes the deletion,
+     only if the user asked for the remote branch to go.
    Skip Step 5 on this hand-back path. The workspace stays registered at `<left-workspace-root>`
    with its directory intact, so `/clean_stale` will **not** retire it (it
    forgets only rows whose directory is gone); once the handed-back commands
@@ -186,10 +185,9 @@ this step: there is no guard there.
    undescribed; parked non-empty work stays as its own change, report it.
    Option 2 moves nothing: main's `@` is untouched, and the end state is the
    target rebased onto the local trunk bookmark, with that bookmark
-   fast-forwarded to it. Option 4's
-   restore point is captured in its own step 1, from main — valid, because
-   step 1 above already snapshotted the workspace's bytes as a prior
-   operation.
+   fast-forwarded to it. Option 4 abandons the target from main, and
+   reverting that abandon still brings back the workspace's bytes, because
+   step 1 above already snapshotted them into the target.
 6. **If a remote command fails after the exit**, report the failure and
    `<target-change-id>`, and stop. Nothing is lost: the workspace is intact at
    `<left-workspace-root>` and still registered, and the change is reachable
@@ -275,17 +273,30 @@ repo without the WorktreeCreate hook — hand the refused command back as a
 
    **Where the repo deletes head branches for you, this is unavoidable.** Check
    with `gh repo view --json deleteBranchOnMerge`. If `true`, the branch is gone
-   before you can fetch, so trade the gate for a restore point — capture both of
-   these *before* step (a):
+   before you can fetch, so trade the gate for a way back. Capture the target's
+   commit id *before* step (a):
    ```bash
-   jj op log -n 1 --no-graph -T 'id.short()'             # restore point
    jj log -r <target> --no-graph -T 'commit_id.short()'  # survives the abandon
    ```
    The **commit** id is deliberate, and the one place this repo's "hand around
    change ids" rule inverts: once the fetch abandons the change its change id is
    gone, while the commit id still resolves — so step (b) can still be asked,
-   as `jj diff --from 'trunk()' --to <commit-id> --stat`. If that is not empty,
-   `jj op restore <op-id>` puts the change back.
+   as `jj diff --from 'trunk()' --to <commit-id> --stat`. If that lists any
+   file (anything but `0 files changed`),
+   `jj bookmark create <name> -r <commit-id>` puts the change back. A bookmark
+   makes the hidden commit visible again and touches nothing else, so
+   `jj git push --bookmark <name>` can then re-publish it. If jj answers
+   `Bookmark already exists`, something else holds the name now (another
+   workspace, or a local move before the fetch). Don't follow its hint to
+   `jj bookmark set`, which would move that bookmark: run
+   `jj bookmark create <name>-recovered -r <commit-id>` and push that name.
+   Leave the op log alone here. Restoring to before the fetch rewinds every
+   workspace. Reverting the fetch doesn't work either. A plain revert also
+   puts back jj's record of the remote branch, so the re-push answers
+   `Nothing changed.` while the remote has no branch. With `--what repo` it
+   moves local trunk back behind the remote instead, because the same fetch
+   also fast-forwarded it to the merge; a later fetch does not repair that,
+   and Option 2 would then push trunk sideways over the merge.
 
    a. **Fetch**, so `trunk()` names the merged trunk rather than the state you
       pushed from:
@@ -303,8 +314,9 @@ repo without the WorktreeCreate hook — hand the refused command back as a
       ```bash
       jj diff --from 'trunk()' --to <target> --stat
       ```
-      Empty output means trunk's content equals the target's, so the local
-      changes are redundant copies. **If it is not empty, stop and report** —
+      `0 files changed` means trunk's content equals the target's, so the
+      local changes are redundant copies. **If it lists any file, stop and
+      report** —
       something did not land, and abandoning would destroy the only copy.
 
       **Sibling PRs merged separately** — do NOT use the check above. It will
@@ -352,8 +364,11 @@ repo without the WorktreeCreate hook — hand the refused command back as a
       just the remote half:
       ```bash
       jj bookmark delete <name>   # only if it survived (c)
-      jj git push --deleted
+      jj git push --bookmark <name>
       ```
+      Name the bookmark. The `--deleted` flag pushes every deleted bookmark in
+      the repo, including a branch another session discarded locally and kept
+      on the remote on purpose.
 
 7. Then: Workspace cleanup (Step 5) — run it now, as soon as the PR is open;
    do not defer it to the merge, which is often another session.
@@ -467,25 +482,13 @@ Keeping change <change-id>. No cleanup performed.
 
 ### Option 4: Discard
 
-`jj abandon` is **not** the destructive act it is in git. The operation log holds
-the pre-abandon state, and `jj op restore` returns to it exactly — including
-files that were never committed. Your job is to preserve that property and hand
-it to the user, not to gate the discard behind a typed keyword.
+`jj abandon` is **not** the destructive act it is in git. The operation log keeps
+the abandoned change, and reverting the abandon brings it back — including
+files that were never committed, because `jj abandon` snapshots the working
+copy before it acts. Your job is to preserve that property and hand it to the
+user, not to gate the discard behind a typed keyword.
 
-1. **Capture the restore point before touching anything:**
-   ```bash
-   jj op log -n 1 --no-graph -T 'id.short()'
-   ```
-   `jj op log` snapshots the working copy before it reports, so the id it
-   returns already covers the current state. **Do not add
-   `--ignore-working-copy`** — it skips that snapshot and hands back a restore
-   point that predates the most recent edits, which is exactly the work about to
-   be discarded.
-   If Step 3.5 ran, you are in the main checkout now. This id still covers
-   the workspace's bytes: Step 3.5's `jj status` snapshotted them as a prior
-   operation. Capture it here, once — not in Step 3.5.
-
-2. **State what is going, and whether a copy survives anywhere.** Read the
+1. **State what is going, and whether a copy survives anywhere.** Read the
    target's bookmarks with `jj bookmark list -r <target> --all-remotes` — a
    `@origin` row (any `@<remote>` other than `@git`) means pushed. Context's
    bookmark line is about `@`, not the target, and `jj git remote list` is
@@ -497,40 +500,55 @@ it to the user, not to gate the discard behind a typed keyword.
    Pushed as <bookmark>; the remote still has it.   # a pushed bookmark exists
    ```
 
-3. **Abandon:**
+2. **Abandon, and record the abandon's operation id straight away:**
    ```bash
    jj abandon <target>
+   jj op log -n 1 --no-graph -T 'id.short() ++ " " ++ workspace_name ++ " " ++ description.first_line()'
    ```
-   This also drops the local bookmark. **Pushing that deletion is a second,
-   separate act of destruction** — `jj git push --deleted` (or pushing the
-   deleted bookmark) removes the remote's copy, which for pushed work was the
-   only surviving one. Do it only if the user asked for the branch to be gone
-   from the remote too, and say plainly that you did.
+   The second line should read `<id> <name>@ abandon commit …`, with this
+   workspace's name (`jj workspace list` marks it; after Step 3.5 it is the
+   main checkout's). If it reads anything else, find this workspace's
+   `abandon commit` entry further down `jj op log`. Two things can land on
+   top: a `snapshot working copy`, because files changed in between, and
+   another workspace's command, which can be an abandon of its own. If Step 3.5 ran, you are in
+   the main checkout now, and the abandon still holds the workspace's bytes:
+   Step 3.5's `jj status` snapshotted them into the target.
 
-4. **Hand back the exact recovery command**, with the id from step 1 — not a
+   The abandon also drops the local bookmark. **Pushing that deletion is a
+   second, separate act of destruction**: `jj git push --bookmark <name>`
+   removes the remote's copy, which for pushed work was the only surviving
+   one. Name the bookmark; the `--deleted` flag would also delete every other
+   deleted bookmark in the repo from the remote. Do it only if the user asked for the branch to be
+   gone from the remote too, and say plainly that you did.
+
+3. **Hand back the exact recovery command**, with the id from step 2 — not a
    bare pointer to `/undo`, which only reaches the *last* operation and is wrong
    as soon as anything else runs.
+   ```
+   If you want it back: jj op revert <id>
+   ```
+   It reverses the abandon and nothing else, so later work stays: in this
+   workspace, and in any other session working on the same repo. Never hand back
+   `jj op restore` to the state before the abandon. The operation log is shared
+   by every workspace, so a restore rewinds all of them and silently takes away
+   whatever else happened since.
 
-   Work that was never pushed:
-   ```
-   If you want it back: jj op restore <id>
-   ```
+   One case to mention when it applies: the target usually has a descendant,
+   such as the empty `@` that `jj commit` leaves on top, and the abandon rebases
+   it. If that descendant changes before the revert (any edit in `@`), the
+   revert brings the work back but leaves the descendant divergent: the
+   restored original next to the copy with the later edit, both marked
+   `(divergent)` in `jj log`. Keep the edited copy:
+   `jj abandon <other-commit-id>` drops the original, and
+   `jj rebase -s <kept-commit-id> -d <target>` puts the edited copy back on
+   top of the target.
 
-   **If you deleted a pushed bookmark, `--what repo` is not optional.** A bare
-   `jj op restore` also restores remote-tracking refs, so jj starts believing
-   the remote still holds the branch. The next `jj git push` then answers
-   `Nothing changed.` while the remote stays empty — silent loss behind a
-   success message. `jj op restore --help` says it outright: *"Do not restore
-   these if you'd like to push after the undo."*
+   **If you deleted a pushed bookmark, add the re-publish line.** The revert
+   brings the change and its local bookmark back, but leaves jj's record of the
+   remote alone, so jj correctly knows the branch is gone and a plain push
+   re-creates it:
    ```
-   If you want it back: jj op restore <id> --what repo
    then re-publish:     jj git push --bookmark <name>
-   ```
-   **If Step 5.0 retires a left workspace**, `jj op restore` also brings back
-   that workspace's registration — its directory is gone by then, so the row
-   is permanently stale. Add to the recovery line:
-   ```
-   then: jj workspace forget <left-workspace-name>
    ```
 
 Then: Workspace cleanup (Step 5).
@@ -625,8 +643,8 @@ Then: Workspace cleanup (Step 5).
 
 - **Never use raw git commands.** Always jj equivalents.
 - **Never force-push.** Use `jj git push` only.
-- **Make discard recoverable; don't gate it.** Capture `jj op log -n 1 --no-graph -T 'id.short()'` before abandoning, then hand back `jj op restore <id>`. A typed-confirmation prompt is a git habit — in jj the op log is the safety net, and it works whether or not anyone was asked.
-- **If the discard removed a pushed bookmark from the remote, the recovery command is `jj op restore <id> --what repo`.** The bare form restores remote-tracking refs too, and the following `jj git push` reports `Nothing changed.` over a remote that is still empty.
+- **Make discard recoverable; don't gate it.** Record the abandon's op id with `jj op log -n 1 --no-graph -T 'id.short() ++ " " ++ workspace_name ++ " " ++ description.first_line()'` straight after abandoning (it must name this workspace), then hand back `jj op revert <id>`. A typed-confirmation prompt is a git habit — in jj the op log is the safety net, and it works whether or not anyone was asked.
+- **Never hand back `jj op restore`.** The operation log is shared by every workspace of the repo, so a restore rewinds all of them and silently takes away another session's later commits and bookmarks. For a discard, revert the abandon: that reverses one operation and leaves the rest, including jj's record of the remote, so a deleted pushed bookmark re-publishes with a plain `jj git push --bookmark <name>`. For a change a fetch dropped (Option 1), don't touch the op log at all: re-create its bookmark on the captured commit id, because reverting the fetch either leaves jj believing the remote still has the branch or moves local trunk back behind the remote.
 - **Don't auto-remove worktree directories.** Let the WorktreeRemove hook handle it. The one exception is an ephemeral workspace this session **left in Step 3.5** (ExitWorktree keep, because the harness refuses `jj git` inside it): the hook cannot fire for it any more, so Step 5.0 runs the hook's own script, `.claude/hooks/jj-workspace-remove.sh <root> <main-root>`, which refuses any path outside `/tmp/jj-workspaces/`. `/finish` itself never runs `rm`.
 - **Provenance gates workspace cleanup.** Auto-forget only ephemeral workspaces (root under `/tmp/jj-workspaces/`); a durable workspace is forgotten only after the user says so. Never forget a workspace from inside it — jj leaves the directory with no working copy and any just-handed-back recovery unrunnable; from there, hand the retirement back to run from the main checkout (Step 5.2).
 - **Menu after green.** Run the project's test suite (Step 2) before presenting options; skip the gate only when no suite is detected. Reviews remain the caller's responsibility.

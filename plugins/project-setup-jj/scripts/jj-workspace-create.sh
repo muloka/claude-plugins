@@ -105,8 +105,7 @@ mkdir -p "$(dirname "$DIR")"
 # This hook is also reached through `isolation: "worktree"` subagent
 # dispatch, not only `claude --worktree` / EnterWorktree — an isolated
 # subagent therefore starts from trunk, not from the orchestrator's local
-# stack, and no longer sees the orchestrator's unpushed work. kaisen is
-# unaffected: it calls `jj workspace add` itself and never reaches this hook.
+# stack, and no longer sees the orchestrator's unpushed work.
 
 # A registration that a vanished workspace left at this exact path makes the
 # add below fail. The remove hook never leaves one; a bare `jj workspace forget`

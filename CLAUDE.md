@@ -1,4 +1,4 @@
-<!-- jj-project-setup:start hash:80cc4886 -->
+<!-- jj-project-setup:start hash:086e221f -->
 ## VCS — jj (Jujutsu)
 
 This project uses **jj (Jujutsu)** as its VCS. Never use raw git commands. Use jj equivalents instead (e.g. `jj log`, `jj status`, `jj diff`). The only exceptions are `jj git` subcommands (e.g. `jj git push`) and the `gh` CLI for GitHub operations.
@@ -19,11 +19,8 @@ When superpowers skills reference git-based workflows, use these jj-native repla
 | Superpowers skill | Use instead | Why |
 |---|---|---|
 | `finishing-a-development-branch` | `/finish` | jj-native: bookmarks, `jj git push`, workspace cleanup |
-| `subagent-driven-development` | `workspace-jj:kaisen` — **for parallel plans** | jj-native: wave-based parallel execution across isolated workspaces with spec review gates |
 
-**The kaisen row is a preference conditional on plan shape, not a blanket override.** Kaisen's value is wave-based *parallel* execution across isolated workspaces, so route to it when the plan's tasks are independent. For a **serial** plan — tasks strictly ordered, or repeatedly touching the same files — waves of one task each buy nothing but workspace setup and reunification overhead. Use `superpowers:subagent-driven-development` directly, in the default workspace.
-
-Three things that serial path needs here.
+**`subagent-driven-development` runs as superpowers ships it**, in the default workspace, one task at a time. Three things it needs here.
 
 **Its helper scripts shell out to `git`, which is blocked.** Resolve the jj-native replacements once per run (a local checkout of the plugins repo has them at `plugins/workspace-jj/scripts` instead):
 

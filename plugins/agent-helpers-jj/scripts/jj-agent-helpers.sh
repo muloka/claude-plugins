@@ -40,12 +40,16 @@ jjconflicts() {
 # jjcheckpoint — a RESTORE POINT: the op id to hand to `jj op restore` later.
 #
 # This one MUST snapshot, so it is the only helper without --ignore-working-copy.
-# Its consumer is kaisen's ledger `start-op`, and kaisen restores to it to abort
-# a run ("the run's whole-repo checkpoint" — kaisen SKILL.md). With the flag,
-# `jj op log` reports the op BEFORE the current working copy is snapshotted, so
-# the id names a state that predates any edit not yet snapshotted — and
-# Write/Edit tools do not snapshot. Measured: restoring to such an id loses
-# those edits silently. Pinned by test-jj-agent-helpers.sh.
+# With the flag, `jj op log` reports the op BEFORE the current working copy is
+# snapshotted, so the id names a state that predates any edit not yet
+# snapshotted — and Write/Edit tools do not snapshot. Measured: restoring to
+# such an id loses those edits silently. Pinned by test-jj-agent-helpers.sh.
+#
+# A restore is whole-repo: the op log is shared by every workspace, so restoring
+# to a checkpoint also undoes every other workspace's later operations. Before
+# restoring, check `jj op log` for entries from other workspaces since the
+# checkpoint; if there are any, `jj op revert` the destructive operation instead.
+# Also pinned by test-jj-agent-helpers.sh.
 #
 # The race-safety argument does not apply here: a checkpoint is taken once at a
 # run boundary and capturing the working copy IS the point, whereas the query

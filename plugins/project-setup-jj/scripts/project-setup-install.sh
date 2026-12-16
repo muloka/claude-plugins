@@ -18,7 +18,7 @@ set -euo pipefail
 # The reason is that untracked enforcement does not travel. A fresh clone, or a
 # `jj workspace add` checkout, gets CLAUDE.md declaring the jj rules and none of
 # the wiring that enforces them, so the rules are weakest exactly where
-# workspace-jj:kaisen fans agents out in parallel. Tracked CLAUDE.md plus
+# parallel agents work in workspaces of their own. Tracked CLAUDE.md plus
 # untracked enforcement is a declaration and a behaviour disagreeing.
 #
 # The two defaults also fail asymmetrically. Default-tracked fails VISIBLY: an

@@ -121,7 +121,7 @@ Finishes development work by presenting a menu of completion options and executi
    - **Push and create PR:** warns about non-target ancestor changes that would be swept into the PR, creates a bookmark if needed (or uses `jj git push --change <target>` for a quick anonymous push), pushes with `jj git push --bookmark`, and opens the PR with `gh pr create`
    - **Merge into trunk locally:** fetches, rebases the change onto the *local* trunk bookmark (which an earlier unpushed merge can leave ahead of `trunk()`), and fast-forwards it with `jj bookmark move --from '<bm> & ::<target>'`, which refuses a sideways move that jj 0.48 would otherwise make with only a warning. It stops when the trunk bookmark is ambiguous, missing or conflicted, and doesn't use `jj squash --into trunk()` because trunk is immutable and that form errors
    - **Keep as-is:** reports the change ID and stops — no cleanup
-   - **Discard:** records a restore point from the op log, runs `jj abandon`, and hands back the exact `jj op restore <id>` that undoes it
+   - **Discard:** runs `jj abandon`, records that operation's id, and hands back the exact `jj op revert <id>` that undoes it and nothing else
 6. For push, merge, and discard, cleans up the jj workspace if running in a non-default one (`jj workspace forget`) — auto-forgetting only ephemeral hook-created workspaces — and never from inside the workspace being forgotten (retiring a left one through the WorktreeRemove hook's script), and asking before ending a durable side thread
 
 **Usage:**
@@ -144,7 +144,7 @@ Finishes development work by presenting a menu of completion options and executi
 
 **Features:**
 - Never force-pushes — uses `jj git push` only
-- Makes discarding recoverable rather than gating it — captures an op id first, then reports `jj op restore <id>`
+- Makes discarding recoverable rather than gating it — records the abandon's op id, then reports `jj op revert <id>`
 - Detects and warns about ancestor changes not part of the target work before pushing
 - After a PR merges, abandons the now-landed local ancestor changes as part of cleanup
 - Gates the menu behind the project's test suite (skipped only when no suite is detected); reviews remain the caller's concern
@@ -343,11 +343,11 @@ Distributes the working copy's edits into the mutable ancestor changes that last
 
 ### `/undo`
 
-Undoes the last jj operation by restoring the repository to its previous state.
+Undoes the last jj operation run in this workspace.
 
 **What it does:**
-1. Reviews the operation log to identify the last operation
-2. Runs `jj op revert <op-id>` to reverse it
+1. Reviews the operation log to identify the last operation from *this* workspace — the log is shared by every workspace of the repo, so the newest entry may be another session's
+2. Runs `jj op revert <op-id>` to reverse just that operation
 3. Confirms the result and reports what was undone
 
 **Usage:**
@@ -369,7 +369,7 @@ Undoes the last jj operation by restoring the repository to its previous state.
 **Features:**
 - Every jj operation is recorded — nothing is truly lost
 - Undo itself is an operation and can be undone
-- For older operations, use `jj op restore <op-id>` (op IDs shown in `jj op log`)
+- For older operations, revert each one by id (`jj op log` shows them). `jj op restore <op-id>` rewinds the whole repo, every workspace included, so use it only when every operation since is this workspace's
 - Much safer than git's reflog-based recovery
 
 ### `/abandon`
@@ -377,10 +377,10 @@ Undoes the last jj operation by restoring the repository to its previous state.
 Discards a jj change entirely, rebasing descendants onto its parent.
 
 **What it does:**
-1. Records a restore point from the op log before touching anything
-2. Warns if the change has modifications that will be lost
-3. Runs `jj abandon` to discard the change
-4. Shows the result and hands back the exact `jj op restore <id>` that reverses it
+1. Warns if the change has modifications that will be lost
+2. Runs `jj abandon` to discard the change
+3. Records the abandon's op id
+4. Shows the result and hands back the exact `jj op revert <id>` that reverses it
 
 **Usage:**
 ```bash
@@ -543,7 +543,7 @@ claude plugins add ./plugins/commit-commands-jj
 
 ### Using `/finish`
 - Use when work is complete and tested — it presents the completion options rather than assuming one
-- Discarding is recoverable: it records an op id before abandoning and gives you `jj op restore <id>`, which stays correct even after later operations
+- Discarding is recoverable: it records the abandon's op id and gives you `jj op revert <id>`, which stays correct after later operations and leaves them, and other workspaces' work, alone
 - Prefer this over `/commit-push-pr` when you also want the squash-into-trunk, keep, or discard paths
 
 ### Using `/new`
@@ -574,11 +574,11 @@ claude plugins add ./plugins/commit-commands-jj
 ### Using `/undo`
 - Safe to run — the undo itself can be undone
 - Check `jj op log` to understand what will be reversed
-- For older operations, use `jj op restore <op-id>` directly
+- With several sessions open on one repo, it undoes only this workspace's last operation, never another session's
 
 ### Using `/abandon`
 - Always check the diff before abandoning — modifications will be lost
-- Recover with the `jj op restore <id>` it hands you, not with bare `jj undo` — `jj undo` reverses whatever the *latest* operation is, so once any other command has run it silently reverses that instead and reports success while the abandoned work stays gone
+- Recover with the `jj op revert <id>` it hands you, not with bare `jj undo` — `jj undo` reverses whatever the *latest* operation is, so once any other command has run it silently reverses that instead and reports success while the abandoned work stays gone
 - Descendants are rebased onto the parent, not deleted
 
 ### Using `/show`
@@ -609,8 +609,8 @@ claude plugins add ./plugins/commit-commands-jj
 
 The table below is a short orientation for the concepts these commands rely on. For a **command-by-command** mapping, use jj's own [git command table](https://docs.jj-vcs.dev/latest/git-command-table/) — it is more complete, carries a Notes column, and tracks jj releases. Two things it does not cover that matter here:
 
-- **`jj undo` is sequential.** It reverses whatever the *latest* operation happens to be, so once any other command has run it reverses that instead — silently, while reporting success. Prefer `jj op revert <op-id>`, or an op id captured before the change. See `/undo` and `/abandon`.
-- **Deleting a pushed bookmark is recoverable only with care.** A bare `jj op restore` also restores remote-tracking refs, leaving jj convinced the remote still has the branch; the next push answers `Nothing changed.` over an empty remote. Use `jj op restore <id> --what repo`, then re-push. See `/finish`.
+- **`jj undo` is sequential.** It reverses whatever the *latest* operation happens to be, so once any other command has run it reverses that instead — silently, while reporting success. Prefer `jj op revert <op-id>` with the id of the operation you mean. See `/undo` and `/abandon`.
+- **The operation log is shared by every workspace.** Workspaces isolate working copies, not operations. Bare `jj undo` can undo another session's last command, and `jj op restore` rewinds every workspace at once, taking away another session's later commits and bookmarks. Recover by reverting the one operation that did the damage. See `/undo`, `/abandon` and `/finish`.
 
 | Git | jj |
 |---|---|
