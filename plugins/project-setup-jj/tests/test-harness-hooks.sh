@@ -26,14 +26,16 @@ trap 'rm -rf "$TMP"' EXIT
 
 # --- shared helpers (Task 5 extends below) -------------------------------
 
-# make_fixture <name> <jj|plain>: echoes a project dir whose path contains a
-# space (Review Focus 1), with the guard scripts installed under .codex/hooks.
+# make_fixture <name> <jj|plain> [codex|agy]: echoes a project dir whose path
+# contains a space (Review Focus 1), with the guard scripts installed under
+# .codex/hooks (default) or .agents/hooks (agy).
 make_fixture() {
-  local p="$TMP/$1/proj with space"
-  mkdir -p "$p/.codex/hooks" "$p/sub/dir"
+  local p="$TMP/$1/proj with space" h=.codex adapter=codex-guard.sh
+  if [ "${3:-codex}" = agy ]; then h=.agents; adapter=agy-guard.sh; fi
+  mkdir -p "$p/$h/hooks" "$p/sub/dir"
   [ "$2" = jj ] && mkdir -p "$p/.jj"
   cp "$SCRIPTS/block-raw-git.sh" "$SCRIPTS/check-jj-flags.sh" \
-     "$SCRIPTS/codex-guard.sh" "$p/.codex/hooks/"
+     "$SCRIPTS/$adapter" "$p/$h/hooks/"
   echo "$p"
 }
 
@@ -162,7 +164,103 @@ run_cx "$CX_ADV" "$ADV" "$(codex_payload "jj log" "$ADV")"
 run_cx "$CX_ADV" "$ADV" '{not json'
 [ "$RC" -eq 0 ] && [ -z "$OUT" ]; check "codex advisory: malformed stdin -> rc 0, silent" $?
 
-# --- Antigravity section: added by Task 5 ----------------------------------
+# --- Antigravity ----------------------------------------------------------
+echo "# antigravity"
+AGY_TPL="$TEMPLATES/agy-hooks.json"
+jq empty "$AGY_TPL" 2>/dev/null; check "agy-hooks.json is valid JSON" $?
+[ "$(jq -r '."jj-project-setup".PreToolUse[0].matcher' "$AGY_TPL" 2>/dev/null)" = run_command ]; check "agy: matcher is run_command" $?
+[ "$(jq -r '."jj-project-setup".PreToolUse[0].hooks[0].timeout' "$AGY_TPL" 2>/dev/null)" = 30 ]; check "agy: timeout 30" $?
+AGY_CMD="$(jq -r '."jj-project-setup".PreToolUse[0].hooks[0].command' "$AGY_TPL" 2>/dev/null)"
+
+# agy_payload <cmd> <cwd> [workspacePath]
+agy_payload() {
+  jq -nc --arg cmd "$1" --arg cwd "$2" --arg ws "${3-$2}" \
+    '{conversationId:"c",hookEventName:"PreToolUse",cwd:$cwd,workspacePaths:[$ws],modelName:"m",stepIdx:1,toolCall:{id:"t",name:"run_command",args:{CommandLine:$cmd,WaitMsBeforeAsync:0}}}'
+}
+
+# Ruling 2: agy treats "allow" as auto-approve, so no stdout may ever carry it.
+# Parse-based (the check-jj-flags reason legitimately says --allow-new).
+ALLOW_BAD=0
+run_agy() { # <project-dir> <stdin> [PATH]: as agy runs it, cwd = .agents
+  local p="$1" stdin="$2" path="${3:-$PATH}"
+  OUT="$(cd "$p/.agents" && printf '%s' "$stdin" | env PATH="$path" /bin/sh -c "$AGY_CMD" 2>"$TMP/err")"
+  RC=$?
+  ERR="$(cat "$TMP/err")"
+  if [ -n "$OUT" ]; then
+    printf '%s' "$OUT" | jq -e '.decision != "allow"' >/dev/null 2>&1 || ALLOW_BAD=1
+    case "$OUT" in *'"decision":"allow"'*) ALLOW_BAD=1 ;; esac
+  fi
+}
+# agy_deny <reason-predicate>: deny JSON whose .reason satisfies the jq
+# predicate, so each assertion names the layer that spoke (git wall / adapter /
+# wrapper fallback) and one layer cannot masquerade as another.
+agy_deny() { [ "$RC" -eq 0 ] && printf '%s' "$OUT" | jq -e ".decision == \"deny\" and (.reason | length > 0) and (.reason | $1)" >/dev/null 2>&1; }
+GITWALL='startswith("BLOCKED: Raw git") and contains("\u2014")'
+ADAPTER='startswith("jj guard:")'
+WRAPPER='startswith("jj guard failed (exit")'
+agy_silent() { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; }
+
+AJ="$(make_fixture agyjj jj agy)"
+run_agy "$AJ" "$(agy_payload "jj log" "$AJ")"; agy_silent; check "agy: jj log is silent" $?
+run_agy "$AJ" "$(agy_payload "jj git push --bookmark x" "$AJ")"; agy_silent; check "agy: jj git push is silent" $?
+run_agy "$AJ" "$(agy_payload "git status" "$AJ")"; agy_deny "$GITWALL"; check "agy: git status denied, valid JSON (path with space, em dash)" $?
+run_agy "$AJ" "$(agy_payload $'jj log\ngit status' "$AJ")"; agy_deny "$GITWALL"; check "agy: git on line 2 denied" $?
+run_agy "$AJ" "$(agy_payload $'jj describe -m "$(cat <<\'EOF\'\nfix: hook parsing\n\ngit push was failing because the hook matched the body.\nEOF\n)"' "$AJ")"
+agy_silent; check "agy: git in a heredoc body is not denied" $?
+
+# payload cwd: absolute subdir, ".", "" and a non-jj workspacePath must not open the wall
+run_agy "$AJ" "$(agy_payload "git status" "$AJ/sub/dir")"; agy_deny "$GITWALL"; check "agy: absolute subdir cwd denied" $?
+run_agy "$AJ" "$(agy_payload "git status" ".")"; agy_deny "$GITWALL"; check "agy: cwd '.' denied" $?
+run_agy "$AJ" "$(agy_payload "git status" "")"; agy_deny "$GITWALL"; check "agy: empty cwd denied" $?
+run_agy "$AJ" "$(agy_payload "git status" "" "/tmp")"; agy_deny "$GITWALL"; check "agy: empty cwd + non-jj workspacePaths denied" $?
+run_agy "$AJ" "$(agy_payload "git status" "/no/such/dir")"; agy_deny "$GITWALL"; check "agy: nonexistent cwd denied" $?
+
+# error paths inside a jj checkout: deny, never fail open
+run_agy "$AJ" '{not json'; agy_deny "$ADAPTER"; check "agy: malformed stdin -> deny" $?
+run_agy "$AJ" '{"cwd":"","toolCall":{"args":{}}}'; agy_deny "$ADAPTER"; check "agy: CommandLine absent -> deny" $?
+run_agy "$AJ" '{"cwd":"","toolCall":{"args":{"CommandLine":42}}}'; agy_deny "$ADAPTER"; check "agy: CommandLine 42 -> deny" $?
+run_agy "$AJ" "$(agy_payload "git status" "$AJ")" "$NOJQ"; agy_deny "$ADAPTER"; check "agy: no jq -> deny JSON" $?
+
+CR="$(make_fixture agycrash jj agy)"
+printf '#!/usr/bin/env bash\nexit 7\n' > "$CR/.agents/hooks/block-raw-git.sh"
+run_agy "$CR" "$(agy_payload "jj log" "$CR")"; agy_deny "$ADAPTER"; check "agy: block-raw-git exit 7 -> deny" $?
+printf '#!/usr/bin/env bash\necho garbage\n' > "$CR/.agents/hooks/block-raw-git.sh"
+run_agy "$CR" "$(agy_payload "jj log" "$CR")"; agy_deny "$ADAPTER"; check "agy: block-raw-git garbage -> deny" $?
+
+# wrapper failures: the adapter itself is missing or broken
+W="$(make_fixture agywrap jj agy)"
+rm "$W/.agents/hooks/agy-guard.sh"
+run_agy "$W" "$(agy_payload "jj log" "$W")"; agy_deny "$WRAPPER"; check "agy wrapper: adapter removed -> deny" $?
+printf '#!/usr/bin/env bash\nexit 0\n' > "$W/.agents/hooks/agy-guard.sh"
+run_agy "$W" "$(agy_payload "jj log" "$W")"; agy_deny "$WRAPPER"; check "agy wrapper: adapter silent exit 0 -> deny" $?
+printf '#!/usr/bin/env bash\necho hello\n' > "$W/.agents/hooks/agy-guard.sh"
+run_agy "$W" "$(agy_payload "jj log" "$W")"; agy_deny "$WRAPPER"; check "agy wrapper: adapter prints hello -> deny" $?
+
+# no .jj anywhere above the wrapper's cwd: a broken adapter must not block a
+# plain-git checkout that merely carries the tracked hooks.json (Ruling 5)
+PW="$(make_fixture agywrapplain plain agy)"
+rm "$PW/.agents/hooks/agy-guard.sh"
+run_agy "$PW" "$(agy_payload "git status" "$PW")"; agy_silent; check "agy wrapper: plain git, adapter removed -> silent" $?
+printf '#!/usr/bin/env bash\necho hello\n' > "$PW/.agents/hooks/agy-guard.sh"
+run_agy "$PW" "$(agy_payload "git status" "$PW")"; agy_silent; check "agy wrapper: plain git, adapter prints hello -> silent" $?
+
+# advisory guard failure never blocks
+AD="$(make_fixture agyadv jj agy)"
+printf '#!/usr/bin/env bash\nexit 7\n' > "$AD/.agents/hooks/check-jj-flags.sh"
+run_agy "$AD" "$(agy_payload "jj log" "$AD")"; agy_silent; check "agy: check-jj-flags exit 7 -> still silent" $?
+
+# plain git project: pass through
+AP="$(make_fixture agyplain plain agy)"
+run_agy "$AP" "$(agy_payload "git status" "$AP")"; agy_silent; check "agy: plain-git project passes git status" $?
+
+# check-jj-flags is wired through agy
+if command -v jj >/dev/null 2>&1; then
+  run_agy "$AJ" "$(agy_payload "jj git push --allow-new" "$AJ")"; agy_deny 'contains("--allow-new")'; check "agy: removed flag --allow-new denied" $?
+else
+  echo "  SKIP: jj not installed"
+fi
+
+[ "$ALLOW_BAD" -eq 0 ]; check "agy: no stdout ever carried decision allow" $?
 
 echo
 echo "passed: $pass  failed: $fail"
