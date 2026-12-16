@@ -9,7 +9,7 @@ When starting a new Claude Code project that uses jj, there's no automated way t
 - **SessionStart hook** — shows the current jj change, the local stack (`trunk()..@`), conflicts, workspaces, status and workflow reminder when a session starts
 - **PreToolUse guard hook** — advises Claude to run `jj new` before editing into a non-empty change (informational — does not block)
 - **PreCompact hook** — snapshots the working copy before context compaction so `jj undo` / `jj op restore` can always reach the pre-compaction state
-- **CLAUDE.md template** — slim jj VCS policy directive
+- **CLAUDE.md and AGENTS.md** — slim jj VCS policy directive, built from shared text (AGENTS.md is read by Codex and Antigravity)
 - **Permissions** — pre-allows jj commands and gh CLI, denies raw git
 
 The plugin itself (independent of running `/project-setup`) also registers a `PreToolUse` hook on all `Bash` calls that blocks raw `git` commands and git internals access, backed by `scripts/block-raw-git.sh`. This is active as soon as the plugin is enabled.
@@ -145,6 +145,23 @@ Running `/project-setup` multiple times is safe. It will:
 - Overwrite scripts with the latest version
 - Merge settings without duplicating entries
 - Update the jj section in CLAUDE.md (via markers) without touching other content
+
+## Other Harnesses (Codex, Antigravity)
+
+In tracked mode `/project-setup` also installs the raw-git guard for Codex and Antigravity (agy), alongside the Claude one. `AGENTS.md` carries the same VCS policy text for both.
+
+| Harness | Files | Before the guard is live |
+|---------|-------|--------------------------|
+| Codex | `.codex/hooks.json`, `.codex/hooks/` | Trust the project, then approve both hooks in `/hooks`. Until then they are skipped and Codex warns at startup. |
+| Antigravity | `.agents/hooks.json`, `.agents/hooks/` | Trust the workspace at the CLI's startup prompt. |
+
+Commit these files, like `.claude/settings.json`. Restart each harness after setup.
+
+- **Codex's approval pins the handler, not the script.** A re-run that only updates the scripts needs no re-approval; one that changes the hook's `command` does.
+- **agy's guard stays silent when it has no objection.** It never answers `allow`, because in agy that auto-approves the call, so agy's own confirmation still applies to everything the guard lets through.
+- **jj without git colocated.** Both harnesses find the repository root by `.git`. For Codex, add `project_root_markers = [".git", ".jj"]` to `~/.codex/config.toml`. For agy, start sessions from the repo root. The installer reports `non_colocated=true` in this case.
+- **`--local`** skips both harnesses' hooks, but still writes `AGENTS.md`.
+- Unix only.
 
 ## Related Plugins
 

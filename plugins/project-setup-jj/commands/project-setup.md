@@ -40,7 +40,7 @@ Both merges are idempotent — re-running never duplicates entries and never tou
 
 In tracked mode the script also installs the raw-git guard for Codex (`.codex/hooks/`, `.codex/hooks.json`) and Antigravity (`.agents/hooks/`, `.agents/hooks.json`); `--local` skips both.
 
-It prints a `key=value` summary and exits non-zero without writing if an existing settings file is not valid JSON (report the error and stop — do not attempt to repair it automatically).
+It prints a `key=value` summary and exits non-zero without writing if an existing settings file, `.codex/hooks.json` or `.agents/hooks.json` is not valid JSON (report the error and stop — do not attempt to repair it automatically).
 
 **Exit 3 — `.gitignore` excludes `.claude/`.** Tracked mode aborts, having written nothing, because neither git nor jj can re-include a file under an excluded directory: a tracked `settings.json` there could never be committed, and adding `!.claude/settings.json` below the blanket rule has no effect. The script prints the replacement rules. Relay them, and offer the two options — narrow the ignore rule and re-run, or re-run with `--local`. Do not edit the user's `.gitignore` yourself.
 
@@ -58,7 +58,8 @@ Read the script's `key=value` summary and confirm to the user what was set up:
 - CLAUDE.md — per the `claude_md=` value: `created`, `updated`, `already up to date`, or `kept_edited`. **`kept_edited` means the managed block was hand-edited after install and the template has since changed: the installer left the edited block in place and wrote the fresh one to `CLAUDE.md.jj-project-setup.new`.** Tell the user to merge the two by hand (their hardening plus the new template text), delete the `.new` file, and re-run `/project-setup` — do not merge it for them, and do not present the setup as up to date.
 - AGENTS.md — per the `agents_md=` value: `created`, `updated`, `unchanged`, `kept_edited`, or `same_file_as_claude_md`. `kept_edited` gets the same instruction as CLAUDE.md's (merge by hand using `AGENTS.md.jj-project-setup.new`, delete it, re-run, do not present the setup as up to date). `same_file_as_claude_md` means one file serves both harnesses (symlink or hard link); it carries the Claude section too, which is noise to Codex and Antigravity and fine.
 - `agents_md_shadowed=AGENTS.override.md` (only printed when that file exists) — Codex reads `AGENTS.override.md` instead of `AGENTS.md`, so our block never reaches it. Tell the user to merge the block from `AGENTS.md` into `AGENTS.override.md` by hand.
-- `codex_hooks=` / `agy_hooks=` — `created`, `merged`, or `skipped` (`--local`). The guard scripts and hook files for Codex (`.codex/`) and Antigravity (`.agents/`). **Tell the user to commit them**, like `.claude/settings.json`.
+- `codex_hooks=` — `created`, `merged`, or `skipped` (`--local`). The guard scripts and hook file for Codex (`.codex/`). **Tell the user to commit them**, like `.claude/settings.json`.
+- `agy_hooks=` — `created`, `merged`, or `skipped` (`--local`). The guard scripts and hook file for Antigravity (`.agents/`). **Tell the user to commit them**, like `.claude/settings.json`.
 - `harness_dirs_ignored=<list>` (only printed when a directory is ignored) — `.gitignore` excludes `.codex` and/or `.agents`. The files were written, but a fresh clone or jj workspace will not get them, so the guard is absent there. Tell the user which `.gitignore` line to narrow or remove (the script names it on stderr). Do not edit `.gitignore` yourself.
 - `non_colocated=true` (only printed when `.jj` exists and `.git` does not) — see the reminder below.
 - Smoke test — value from `smoke=`. `pass` means the copied handlers parse, are
@@ -74,8 +75,8 @@ Read the script's `key=value` summary and confirm to the user what was set up:
 
 Then remind the user to:
 - **Restart Claude Code** for the hooks to take effect
-- **Codex:** trust the project, then approve both hooks in `/hooks`. Until then they are skipped, and Codex warns at startup. A re-run that changes only scripts needs no re-approval.
-- **Antigravity (agy):** trust the workspace at its startup prompt.
+- **Codex** (only if `codex_hooks` is not `skipped`): trust the project, then approve both hooks in `/hooks`. Until then they are skipped, and Codex warns at startup. A re-run that changes only scripts needs no re-approval.
+- **Antigravity (agy)** (only if `agy_hooks` is not `skipped`): trust the workspace at its startup prompt.
 - **If `non_colocated=true`:** add `project_root_markers = [".git", ".jj"]` to `~/.codex/config.toml`, and start agy from the repo root.
 - Restart Codex and Antigravity too.
 - Optionally add `.claude/hooks/` to their ignore patterns if they don't want these tracked

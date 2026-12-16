@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The CLAUDE.md template tells the model how to find workspace-jj's SDD helper
+# The CLAUDE.md text (templates/vcs-claude.md) tells the model how to find workspace-jj's SDD helper
 # scripts. That resolution must name the ENABLED plugin, not the highest
 # version lying in the cache.
 #
