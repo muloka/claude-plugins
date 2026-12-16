@@ -1,16 +1,16 @@
-<!-- jj-project-setup:start hash:086e221f -->
+<!-- jj-project-setup:start hash:f5cfdd11 -->
 ## VCS — jj (Jujutsu)
 
-This project uses **jj (Jujutsu)** as its VCS. Never use raw git commands. Use jj equivalents instead (e.g. `jj log`, `jj status`, `jj diff`). The only exceptions are `jj git` subcommands (e.g. `jj git push`) and the `gh` CLI for GitHub operations.
+This project uses **jj (Jujutsu)** as its VCS. Never run raw `git` commands, and don't read `.git/` directly — use jj equivalents (`jj status`, `jj log`, `jj diff`). The only exceptions are `jj git` subcommands (e.g. `jj git push`) and the `gh` CLI.
 
-In jj, the working copy IS a commit. There is no uncommitted state. Never ask "want to commit?" or "ready to commit?" — the work is already committed. Use `jj new` to start a new change, `jj describe` to set intent. The only meaningful checkpoint questions are "want to start a new change?", "want to describe this change?", or "want to push?"
+In jj the working copy IS a commit: `@` is your current change, `@-` its parent. There is no uncommitted state, so never ask "want to commit?" — start a new change with `jj new` and set its intent with `jj describe -m "…"`. Always pass `-m` to `jj describe`, `jj commit` and `jj squash`; without it jj opens an editor and the command hangs. To get your bearings: `jj status`, `jj log -r 'ancestors(@, 5)'`, `jj diff`.
 
 ### Gotchas that surprise git users
 
-- **Hand revisions between steps as change IDs, not commit IDs.** A change ID (`kouorrnv`) survives `jj squash`, `jj describe` and every other rewrite; a commit ID (`92ef691b`) is replaced by each one, so a value captured before an edit is stale after it. Read one with `jj log -r <rev> --no-graph -T 'change_id.short()'`. Commit IDs are fine for a one-shot query or an immutable record — not for anything held across a step.
-- **Abandoning re-parents `@` onto the abandoned change's parent — and `jj git fetch` does the abandoning itself when the remote branch is already gone.** A squash-merge rebuilds your work as a *new* commit, so once the branch is deleted (by hand, or by GitHub's auto-delete-head-branches) the original is unreachable and fetch drops it. Either way `@` lands on the *pre-merge* base and every merged file reads as reverted on disk. Fix with `jj new trunk()`. The work is safe; the working copy is looking at the wrong revision. Corollary: delete the remote branch **last** — while it exists the fetch is inert, and you can still verify the work landed before anything is dropped.
-- **Abandoning `@` always leaves a fresh empty change.** You cannot end up with no working copy, so don't chase the new empty change you just created.
-- **`--ignore-working-copy` skips the snapshot, so it hides edits you just made.** It is correct for background and concurrent tooling — the `jjctx`/`jjstack`/`jjconflicts` helpers bake it in — and wrong for reviewing your own work: `jj diff --from 'trunk()' --to @ --stat` with the flag can omit your most recent edits and still read as a complete answer. Drop it whenever the answer depends on the current working copy. Unlike the two above, this one fails quietly.
+- **Hand revisions between steps as change IDs, not commit IDs.** A change ID (`kouorrnv`) survives every rewrite; a commit ID (`92ef691b`) is replaced by each one. Read one with `jj log -r <rev> --no-graph -T 'change_id.short()'`. Commit IDs are fine for a one-shot query.
+- **Agents in the same workspace share `@`.** `jj new`, `jj describe` or `jj edit` moves it for everyone working there — coordinate before running them alongside another agent.
+- **A squash-merge rebuilds your change as a new commit, so once the remote branch is gone `jj git fetch` drops the original and leaves `@` on the pre-merge base, where every merged file reads as reverted.** The work is safe: run `jj new trunk()`, and delete the remote branch last so you can verify the merge landed first.
+- **`--ignore-working-copy` skips the snapshot, so it hides edits you just made.** Use it for background tooling, never to review your own work.
 
 ### Superpowers overrides
 

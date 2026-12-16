@@ -1,0 +1,16 @@
+{
+  "jj-project-setup": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "out=$(bash ./hooks/agy-guard.sh 2>/dev/null); rc=$?; [ \"$rc\" -eq 0 ] || out=bad; case \"$out\" in ok) ;; '{\"decision\":\"deny\",\"reason\":'*) printf '%s\\n' \"$out\" ;; *) d=$PWD; while :; do if [ -d \"$d/.jj\" ]; then printf '{\"decision\":\"deny\",\"reason\":\"jj guard failed (exit %s): .agents/hooks/agy-guard.sh is missing or broken — re-run /project-setup\"}\\n' \"$rc\"; break; fi; n=$(dirname \"$d\"); [ \"$n\" = \"$d\" ] && break; d=$n; done ;; esac; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
