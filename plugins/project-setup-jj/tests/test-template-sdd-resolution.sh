@@ -21,7 +21,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-T="$ROOT/plugins/project-setup-jj/templates/CLAUDE.md.template"
+T="$ROOT/plugins/project-setup-jj/templates/vcs-claude.md"
 PASS=0
 FAIL=0
 ok()  { echo "PASS: $1"; PASS=$((PASS+1)); }

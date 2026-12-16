@@ -27,19 +27,10 @@ mkdir -p "$PLUG/scripts" "$PLUG/templates"
 for s in jj-session-start.sh jj-workspace-create.sh jj-workspace-remove.sh; do
   printf '#!/usr/bin/env bash\n# stub %s\n' "$s" > "$PLUG/scripts/$s"
 done
-cat > "$PLUG/templates/CLAUDE.md.template" <<'TPL'
-<!-- jj-project-setup:start hash:PLACEHOLDER -->
-## VCS — jj (Jujutsu)
-
-Use jj, not git.
-<!-- jj-project-setup:end -->
-TPL
-# Compute the real body hash and stamp it into the fabricated template's marker,
-# exactly as a maintainer would, so case-2 "unchanged" is reachable.
+printf '## VCS — jj (Jujutsu)\n\nUse jj, not git.\n' > "$PLUG/templates/vcs-shared.md"
+printf '### Claude only\n\nClaude-specific line.\n' > "$PLUG/templates/vcs-claude.md"
+# md5hash is still used by later cases (stale_block etc.).
 md5hash() { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum; fi | cut -c1-8; }
-BODYHASH=$(sed -n '/jj-project-setup:start/,/jj-project-setup:end/p' "$PLUG/templates/CLAUDE.md.template" | sed '1d;$d' | md5hash)
-sed "s/hash:PLACEHOLDER/hash:$BODYHASH/" "$PLUG/templates/CLAUDE.md.template" > "$PLUG/templates/CLAUDE.md.template.tmp"
-mv "$PLUG/templates/CLAUDE.md.template.tmp" "$PLUG/templates/CLAUDE.md.template"
 
 newproj() { mktemp -d; }   # fresh project root per case
 
@@ -226,6 +217,26 @@ if [ "$(cat "$P/CLAUDE.md")" = "$CM_BEFORE" ] && printf '%s\n' "$OUT" | grep -qx
   ok "claude_md 5i: edited block + unchanged template -> left alone, no .new file"
 else
   bad "claude_md 5i" "edited block was touched although the template had not changed: $(printf '%s\n' "$OUT" | grep claude_md)"
+fi
+
+# ---- Case 5L: managed files are written IN PLACE (links survive) ----
+# A symlinked CLAUDE.md must stay a symlink (the real file gets the block), and
+# a hard-linked one must stay the same inode as its twin.
+P=$(newproj)
+printf '# my notes\n' > "$P/real.md"; ln -s real.md "$P/CLAUDE.md"
+bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null
+if [ -L "$P/CLAUDE.md" ] && grep -q 'jj-project-setup:start' "$P/real.md"; then
+  ok "claude_md link: symlinked CLAUDE.md stays a symlink, target gets the block"
+else
+  bad "claude_md link (symlink)" "symlink replaced or target lacks marker"
+fi
+P=$(newproj)
+printf '# my notes\n' > "$P/CLAUDE.md"; ln "$P/CLAUDE.md" "$P/other.md"
+bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null
+if [ "$P/CLAUDE.md" -ef "$P/other.md" ] && grep -q 'jj-project-setup:start' "$P/other.md"; then
+  ok "claude_md link: hard-linked CLAUDE.md keeps its twin in sync"
+else
+  bad "claude_md link (hard link)" "hard link detached or twin lacks marker"
 fi
 
 # ---- Case 6: malformed existing settings -> abort, no clobber ----
@@ -498,7 +509,7 @@ printf '%s' "$OUT" | grep -q '^smoke=pass$' \
 # is the one the install path never ran.
 BROKEN="$(mktemp -d)"; mkdir -p "$BROKEN/scripts" "$BROKEN/templates"
 cp "$PLUG"/scripts/*.sh "$BROKEN/scripts/"
-cp "$PLUG"/templates/CLAUDE.md.template "$BROKEN/templates/"
+cp "$PLUG"/templates/vcs-shared.md "$PLUG"/templates/vcs-claude.md "$BROKEN/templates/"
 printf '#!/usr/bin/env bash
 if then fi
 ' > "$BROKEN/scripts/jj-session-start.sh"

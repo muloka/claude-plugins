@@ -56,7 +56,7 @@ PLUGIN_ROOT="${1:?usage: project-setup-install.sh [--local] <plugin-root> <proje
 PROJECT_ROOT="${2:?usage: project-setup-install.sh [--local] <plugin-root> <project-root>}"
 
 SRC="$PLUGIN_ROOT/scripts"
-TEMPLATE="$PLUGIN_ROOT/templates/CLAUDE.md.template"
+TEMPLATES="$PLUGIN_ROOT/templates"
 CLAUDE_DIR="$PROJECT_ROOT/.claude"
 # Project hook handlers live in .claude/hooks/ — the location every example in
 # the Claude Code hooks docs uses. Nothing auto-discovers it (hooks are always
@@ -333,7 +333,32 @@ echo "legacy_scripts=$legacy_outcome"
 
 # --- 4. CLAUDE.md (4-case hash logic) ---
 md5hash() { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum; fi | cut -c1-8; }
-tmpl_hash=$(sed -n '/jj-project-setup:start/,/jj-project-setup:end/p' "$TEMPLATE" | sed '1d;$d' | md5hash)
+
+# compose_block <out-file> <fragment>...
+# Concatenates the fragments (names under templates/) with exactly one blank
+# line between them and writes start-marker(hash) + body + end-marker to
+# <out-file>. The hash is computed HERE, from the body, so no maintainer ever
+# hand-stamps it. The body ends in a single newline, and the hash equals what
+# the body_hash code in install_managed_block computes for the lines between
+# the markers of an installed file.
+compose_block() {
+  cb_out="$1"; shift
+  cb_body="$cb_out.body"
+  : > "$cb_body"
+  cb_first=1
+  for cb_f in "$@"; do
+    [ "$cb_first" -eq 1 ] || echo >> "$cb_body"
+    cb_first=0
+    cat "$TEMPLATES/$cb_f" >> "$cb_body"
+  done
+  cb_hash=$(md5hash < "$cb_body")
+  {
+    echo "<!-- jj-project-setup:start hash:$cb_hash -->"
+    cat "$cb_body"
+    echo "<!-- jj-project-setup:end -->"
+  } > "$cb_out"
+  rm -f "$cb_body"
+}
 
 # Markers are matched by "this LINE is a marker", never by "this line mentions
 # the marker". A plain substring search treats prose such as
@@ -343,60 +368,72 @@ tmpl_hash=$(sed -n '/jj-project-setup:start/,/jj-project-setup:end/p' "$TEMPLATE
 # silently destroying the prose and anything between. A real project documents
 # the convention in exactly this way (just below its block rather than above),
 # so the ordering that triggers it is one edit away.
-#
-# The template's own hash computation deliberately keeps the looser sed address
-# it shares with tests/test-template-hash.sh: the template is repo-controlled
-# and well-formed, and the two must agree byte-for-byte or the pin check breaks.
 START_RE='^[[:space:]]*<!--[[:space:]]*jj-project-setup:start'
 END_RE='^[[:space:]]*<!--[[:space:]]*jj-project-setup:end'
 
-claude_outcome=""
-if [ ! -f "$CLAUDE_MD" ]; then
-  cp "$TEMPLATE" "$CLAUDE_MD"
-  claude_outcome="created"
-elif grep -qE "$START_RE" "$CLAUDE_MD"; then
-  installed_hash=$(grep -E "$START_RE" "$CLAUDE_MD" | head -1 | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
-  if [ -n "$installed_hash" ] && [ "$installed_hash" = "$tmpl_hash" ]; then
-    claude_outcome="unchanged"
-  else
-    s_line=$(grep -nE "$START_RE" "$CLAUDE_MD" | head -1 | cut -d: -f1)
-    e_line=$(grep -nE "$END_RE" "$CLAUDE_MD" | head -1 | cut -d: -f1)
-    # A body that no longer hashes to the RECORDED hash was edited by the
-    # project after install: marker and body ship together from the template,
-    # so at install time they agree, and nothing but a hand edit breaks that.
-    # Comparing the recorded hash only with the TEMPLATE's cannot see it — a
-    # real project hardened the `SDD=` line inside its block and a later
-    # template bump silently reverted it. Keep the edited block, write the
-    # fresh one beside the file for the user to merge, and say so in the
-    # summary. Exit stays 0: the rest of the install is written, and non-zero
-    # is the contract for "nothing was".
-    body_hash=$(sed -n "$((s_line+1)),$((e_line-1))p" "$CLAUDE_MD" | md5hash)
-    if [ -n "$installed_hash" ] && [ "$body_hash" != "$installed_hash" ]; then
-      cp "$TEMPLATE" "$CLAUDE_MD.jj-project-setup.new"
-      claude_outcome="kept_edited"
+# install_managed_block <target> <block-file>
+# Echoes one of created|unchanged|updated|kept_edited. The fresh hash is read
+# from the block file's own marker.
+#
+# Writes IN PLACE: the new content is built in "$target.tmp" and then copied
+# over the target with `cat >`. `mv` over the target would swap in a new inode,
+# which turns a symlinked file into a regular one and silently detaches a
+# hard-linked one.
+install_managed_block() {
+  imb_target="$1"; imb_block="$2"
+  tmpl_hash=$(head -1 "$imb_block" | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
+  if [ ! -f "$imb_target" ]; then
+    cat "$imb_block" > "$imb_target"
+    echo "created"
+  elif grep -qE "$START_RE" "$imb_target"; then
+    installed_hash=$(grep -E "$START_RE" "$imb_target" | head -1 | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
+    if [ -n "$installed_hash" ] && [ "$installed_hash" = "$tmpl_hash" ]; then
+      echo "unchanged"
     else
-    # The prefix slice must be skipped entirely when the marker is on line 1.
-    # `sed -n "1,0p"` is an inverted range, and BSD sed prints line 1 for it
-    # rather than nothing — which re-emitted the stale start marker above the
-    # fresh one. The file then carried two start markers, and since the hash is
-    # read from the FIRST one, every later run saw a stale hash and duplicated
-    # the pair again. Observed in a real project before this guard existed.
-    # The tail slice needs no such guard: `sed -n "N,\$p"` with N past the last
-    # line correctly prints nothing.
-    {
-      [ "$s_line" -gt 1 ] && sed -n "1,$((s_line-1))p" "$CLAUDE_MD"
-      cat "$TEMPLATE"
-      sed -n "$((e_line+1)),\$p" "$CLAUDE_MD"
-    } > "$CLAUDE_MD.tmp"
-    mv "$CLAUDE_MD.tmp" "$CLAUDE_MD"
-    claude_outcome="updated"
+      s_line=$(grep -nE "$START_RE" "$imb_target" | head -1 | cut -d: -f1)
+      e_line=$(grep -nE "$END_RE" "$imb_target" | head -1 | cut -d: -f1)
+      # A body that no longer hashes to the RECORDED hash was edited by the
+      # project after install: marker and body ship together from the template,
+      # so at install time they agree, and nothing but a hand edit breaks that.
+      # Comparing the recorded hash only with the TEMPLATE's cannot see it — a
+      # real project hardened the `SDD=` line inside its block and a later
+      # template bump silently reverted it. Keep the edited block, write the
+      # fresh one beside the file for the user to merge, and say so in the
+      # summary. Exit stays 0: the rest of the install is written, and non-zero
+      # is the contract for "nothing was".
+      body_hash=$(sed -n "$((s_line+1)),$((e_line-1))p" "$imb_target" | md5hash)
+      if [ -n "$installed_hash" ] && [ "$body_hash" != "$installed_hash" ]; then
+        cp "$imb_block" "$imb_target.jj-project-setup.new"
+        echo "kept_edited"
+      else
+        # The prefix slice must be skipped entirely when the marker is on line 1.
+        # `sed -n "1,0p"` is an inverted range, and BSD sed prints line 1 for it
+        # rather than nothing — which re-emitted the stale start marker above the
+        # fresh one. The file then carried two start markers, and since the hash is
+        # read from the FIRST one, every later run saw a stale hash and duplicated
+        # the pair again. Observed in a real project before this guard existed.
+        # The tail slice needs no such guard: `sed -n "N,\$p"` with N past the last
+        # line correctly prints nothing.
+        {
+          [ "$s_line" -gt 1 ] && sed -n "1,$((s_line-1))p" "$imb_target"
+          cat "$imb_block"
+          sed -n "$((e_line+1)),\$p" "$imb_target"
+        } > "$imb_target.tmp"
+        cat "$imb_target.tmp" > "$imb_target"; rm -f "$imb_target.tmp"
+        echo "updated"
+      fi
     fi
+  else
+    { cat "$imb_block"; echo; cat "$imb_target"; } > "$imb_target.tmp"
+    cat "$imb_target.tmp" > "$imb_target"; rm -f "$imb_target.tmp"
+    echo "updated"
   fi
-else
-  { cat "$TEMPLATE"; echo; cat "$CLAUDE_MD"; } > "$CLAUDE_MD.tmp"
-  mv "$CLAUDE_MD.tmp" "$CLAUDE_MD"
-  claude_outcome="updated"
-fi
+}
+
+BLOCK_CLAUDE=$(mktemp)
+trap 'rm -f "$BLOCK_CLAUDE" "$BLOCK_CLAUDE.body"' EXIT
+compose_block "$BLOCK_CLAUDE" vcs-shared.md vcs-claude.md
+claude_outcome=$(install_managed_block "$CLAUDE_MD" "$BLOCK_CLAUDE")
 echo "claude_md=$claude_outcome"
 
 # --- 6. smoke: prove the copied handlers actually run ---
