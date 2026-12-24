@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The CLAUDE.md template tells the model how to find workspace-jj's SDD helper
+# The CLAUDE.md text (templates/vcs-claude.md) tells the model how to find workspace-jj's SDD helper
 # scripts. That resolution must name the ENABLED plugin, not the highest
 # version lying in the cache.
 #
@@ -21,7 +21,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-T="$ROOT/plugins/project-setup-jj/templates/CLAUDE.md.template"
+T="$ROOT/plugins/project-setup-jj/templates/vcs-claude.md"
 PASS=0
 FAIL=0
 ok()  { echo "PASS: $1"; PASS=$((PASS+1)); }

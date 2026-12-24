@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "project-setup-jj",
-      "description": "Bootstrap jj (Jujutsu) workflow enforcement for any Claude Code project with a single /project-setup command",
+      "description": "Bootstrap jj (Jujutsu) workflow enforcement for Claude Code, Codex and Antigravity with a single /project-setup command",
       "author": {
         "name": "muloka",
         "email": "muloka@users.noreply.github.com"

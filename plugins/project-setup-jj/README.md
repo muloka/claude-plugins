@@ -1,6 +1,6 @@
 # Project Setup Plugin (jj)
 
-Bootstrap jj (Jujutsu) workflow enforcement for any Claude Code project with a single `/project-setup` command.
+Bootstrap jj (Jujutsu) workflow enforcement for Claude Code, Codex and Antigravity with a single `/project-setup` command.
 
 ## Overview
 
@@ -9,7 +9,7 @@ When starting a new Claude Code project that uses jj, there's no automated way t
 - **SessionStart hook** — shows the current jj change, the local stack (`trunk()..@`), conflicts, workspaces, status and workflow reminder when a session starts
 - **PreToolUse guard hook** — advises Claude to run `jj new` before editing into a non-empty change (informational — does not block)
 - **PreCompact hook** — snapshots the working copy before context compaction so `jj undo` / `jj op restore` can always reach the pre-compaction state
-- **CLAUDE.md template** — slim jj VCS policy directive
+- **CLAUDE.md and AGENTS.md** — slim jj VCS policy directive, built from shared text (AGENTS.md is read by Codex and Antigravity)
 - **Permissions** — pre-allows jj commands and gh CLI, denies raw git
 
 The plugin itself (independent of running `/project-setup`) also registers a `PreToolUse` hook on all `Bash` calls that blocks raw `git` commands and git internals access, backed by `scripts/block-raw-git.sh`. This is active as soon as the plugin is enabled.
@@ -144,7 +144,28 @@ Removes `statusline-jj.sh` and deletes the `statusLine` key from **both** `.clau
 Running `/project-setup` multiple times is safe. It will:
 - Overwrite scripts with the latest version
 - Merge settings without duplicating entries
-- Update the jj section in CLAUDE.md (via markers) without touching other content
+- Update the jj section in CLAUDE.md and AGENTS.md (via markers) without touching other content
+
+## Other Harnesses (Codex, Antigravity)
+
+In tracked mode `/project-setup` also installs the raw-git guard for Codex and Antigravity (agy), alongside the Claude one. `AGENTS.md` carries the same VCS policy text for both.
+
+| Harness | Files | Before the guard is live |
+|---------|-------|--------------------------|
+| Codex | `.codex/hooks.json`, `.codex/hooks/` | Trust the project, then approve both hooks in `/hooks`. Until then Codex skips them, and only its terminal app warns at startup: `codex exec` and app-server clients such as T3 Code run without the guard and say nothing ([openai/codex#46210](https://github.com/openai/codex/issues/46210)). |
+| Antigravity | `.agents/hooks.json`, `.agents/hooks/` | Trust the workspace at the CLI's startup prompt. |
+
+Commit these files, like `.claude/settings.json`. Restart each harness after setup.
+
+- **Codex's approval pins the handler, not the script.** A re-run that only updates the scripts needs no re-approval; one that changes the hook's `command` does.
+- **Codex records each approval by checkout path and by the hook's position in `hooks.json`.** Each clone and each jj workspace needs its own trust and `/hooks` approval, and moving a hook un-approves it even if it is otherwise unchanged ([openai/codex#58011](https://github.com/openai/codex/issues/58011)). A re-run of `/project-setup` keeps its own hook group where it is and reports `codex_hooks=unchanged` when the file needed no change.
+- **Codex's sandbox makes `.git` read-only.** In a colocated repo, a jj command that has to snapshot the working copy fails with "Read-only file system" until you approve running it outside the sandbox.
+- **agy's CLI sandbox hides your home directory.** Commands agy runs in its terminal sandbox can't see it, so a jj installed there (mise, cargo, `~/.local/bin`) fails with "jj: command not found". The guard itself runs outside the sandbox and still works. Measured on agy 1.6; sessions over `agy acp` (T3 Code) ran jj normally.
+- **agy's guard stays silent when it has no objection.** It never answers `allow`, because in agy that auto-approves the call, so agy's own confirmation still applies to everything the guard lets through.
+- **jj without git colocated.** Both harnesses find the repository root by `.git`. For Codex, add `project_root_markers = [".git", ".jj"]` to `~/.codex/config.toml`. For agy, start sessions from the repo root. The installer reports `non_colocated=true` in this case.
+- **`--local`** skips both harnesses' hooks, but still writes `AGENTS.md`.
+- **A conflicted or emptied guard copy fails closed.** An emptied or conflicted `block-raw-git.sh`, `codex-guard.sh` or `agy-guard.sh` blocks (Codex) or denies (agy) shell commands inside the jj checkout until `/project-setup` is re-run; `check-jj-flags.sh` is advisory and is skipped. The tracked copies are mergeable and jj writes conflict markers into them. A conflicted `.codex/hooks.json` or `.agents/hooks.json` is rejected whole by the harness, so resolve those conflicts before relying on the guard.
+- Unix only.
 
 ## Related Plugins
 

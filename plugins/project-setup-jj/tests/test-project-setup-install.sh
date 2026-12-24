@@ -27,19 +27,16 @@ mkdir -p "$PLUG/scripts" "$PLUG/templates"
 for s in jj-session-start.sh jj-workspace-create.sh jj-workspace-remove.sh; do
   printf '#!/usr/bin/env bash\n# stub %s\n' "$s" > "$PLUG/scripts/$s"
 done
-cat > "$PLUG/templates/CLAUDE.md.template" <<'TPL'
-<!-- jj-project-setup:start hash:PLACEHOLDER -->
-## VCS — jj (Jujutsu)
-
-Use jj, not git.
-<!-- jj-project-setup:end -->
-TPL
-# Compute the real body hash and stamp it into the fabricated template's marker,
-# exactly as a maintainer would, so case-2 "unchanged" is reachable.
+for s in block-raw-git.sh check-jj-flags.sh codex-guard.sh agy-guard.sh; do
+  cp "$SCRIPT_DIR/../scripts/$s" "$PLUG/scripts/$s"
+done
+for t in codex-hooks.json agy-hooks.json; do
+  cp "$SCRIPT_DIR/../templates/$t" "$PLUG/templates/$t"
+done
+printf '## VCS — jj (Jujutsu)\n\nUse jj, not git.\n' > "$PLUG/templates/vcs-shared.md"
+printf '### Claude only\n\nClaude-specific line.\n' > "$PLUG/templates/vcs-claude.md"
+# md5hash is still used by later cases (stale_block etc.).
 md5hash() { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum; fi | cut -c1-8; }
-BODYHASH=$(sed -n '/jj-project-setup:start/,/jj-project-setup:end/p' "$PLUG/templates/CLAUDE.md.template" | sed '1d;$d' | md5hash)
-sed "s/hash:PLACEHOLDER/hash:$BODYHASH/" "$PLUG/templates/CLAUDE.md.template" > "$PLUG/templates/CLAUDE.md.template.tmp"
-mv "$PLUG/templates/CLAUDE.md.template.tmp" "$PLUG/templates/CLAUDE.md.template"
 
 newproj() { mktemp -d; }   # fresh project root per case
 
@@ -228,6 +225,91 @@ else
   bad "claude_md 5i" "edited block was touched although the template had not changed: $(printf '%s\n' "$OUT" | grep claude_md)"
 fi
 
+# ---- Case 5L: managed files are written IN PLACE (links survive) ----
+# A symlinked CLAUDE.md must stay a symlink (the real file gets the block), and
+# a hard-linked one must stay the same inode as its twin.
+P=$(newproj)
+printf '# my notes\n' > "$P/real.md"; ln -s real.md "$P/CLAUDE.md"
+bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null
+if [ -L "$P/CLAUDE.md" ] && grep -q 'jj-project-setup:start' "$P/real.md"; then
+  ok "claude_md link: symlinked CLAUDE.md stays a symlink, target gets the block"
+else
+  bad "claude_md link (symlink)" "symlink replaced or target lacks marker"
+fi
+P=$(newproj)
+printf '# my notes\n' > "$P/CLAUDE.md"; ln "$P/CLAUDE.md" "$P/other.md"
+bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null
+if [ "$P/CLAUDE.md" -ef "$P/other.md" ] && grep -q 'jj-project-setup:start' "$P/other.md"; then
+  ok "claude_md link: hard-linked CLAUDE.md keeps its twin in sync"
+else
+  bad "claude_md link (hard link)" "hard link detached or twin lacks marker"
+fi
+
+# ---- Case 11: AGENTS.md managed block (Codex + Antigravity read it, not CLAUDE.md) ----
+P=$(newproj)
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+if [ -f "$P/AGENTS.md" ] && grep -qF 'Use jj, not git.' "$P/AGENTS.md" && ! grep -qF 'Claude-specific line.' "$P/AGENTS.md" \
+   && printf '%s\n' "$OUT" | grep -qx 'agents_md=created'; then
+  ok "agents_md 11a: fresh -> shared fragment only, agents_md=created"
+else bad "agents_md 11a" "missing, has Claude text, or wrong summary: $(printf '%s\n' "$OUT" | grep agents_md)"; fi
+AG_BEFORE=$(cat "$P/AGENTS.md")
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+[ "$(cat "$P/AGENTS.md")" = "$AG_BEFORE" ] && printf '%s\n' "$OUT" | grep -qx 'agents_md=unchanged' \
+  && ok "agents_md 11b: re-run byte-identical, agents_md=unchanged" || bad "agents_md 11b" "changed or wrong summary"
+if ! printf '%s\n' "$OUT" | grep -q '^agents_md_shadowed='; then ok "agents_md 11c: no shadow key without AGENTS.override.md"
+else bad "agents_md 11c" "shadow key printed"; fi
+
+P=$(newproj); printf '# Mine\n' > "$P/AGENTS.md"
+bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null
+if head -1 "$P/AGENTS.md" | grep -q '^<!-- jj-project-setup:start' && grep -qx '# Mine' "$P/AGENTS.md"; then
+  ok "agents_md 11d: existing file gets block prepended, content kept"
+else bad "agents_md 11d" "block not first or content lost"; fi
+
+P=$(newproj); { printf '# Top\n'; stale_block 'OLD BODY'; printf '# Bottom\n'; } > "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+if grep -qx '# Top' "$P/AGENTS.md" && grep -qx '# Bottom' "$P/AGENTS.md" && ! grep -qF 'OLD BODY' "$P/AGENTS.md" \
+   && grep -qF 'Use jj, not git.' "$P/AGENTS.md" && printf '%s\n' "$OUT" | grep -qx 'agents_md=updated'; then
+  ok "agents_md 11e: stale block replaced, surroundings intact"
+else bad "agents_md 11e" "not replaced cleanly: $(printf '%s\n' "$OUT" | grep agents_md)"; fi
+
+P=$(newproj)
+printf '<!-- jj-project-setup:start hash:deadbeef -->\nHAND EDITED\n<!-- jj-project-setup:end -->\n' > "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+if printf '%s\n' "$OUT" | grep -qx 'agents_md=kept_edited' && [ -f "$P/AGENTS.md.jj-project-setup.new" ] && grep -qF 'HAND EDITED' "$P/AGENTS.md"; then
+  ok "agents_md 11f: hand-edited block kept, .new written"
+else bad "agents_md 11f" "wrong outcome: $(printf '%s\n' "$OUT" | grep agents_md)"; fi
+
+# 11g/h/i: one file serves both -> written once, with the Claude composition
+agents_same() { # $1=label
+  local out="$OUT" n
+  n=$(grep -c 'jj-project-setup:start' "$P/AGENTS.md")
+  if printf '%s\n' "$out" | grep -qx 'agents_md=same_file_as_claude_md' && grep -qF 'Claude-specific line.' "$P/AGENTS.md" && [ "$n" = 1 ]; then
+    ok "agents_md $1"
+  else bad "agents_md $1" "summary/content wrong (markers=$n): $(printf '%s\n' "$out" | grep agents_md)"; fi
+}
+P=$(newproj); printf '# real\n' > "$P/AGENTS.md"; ln -s AGENTS.md "$P/CLAUDE.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+agents_same "11g: CLAUDE.md -> AGENTS.md symlink, written once"
+[ -L "$P/CLAUDE.md" ] && ok "agents_md 11g: CLAUDE.md still a symlink" || bad "agents_md 11g" "symlink replaced"
+P=$(newproj); printf '# real\n' > "$P/CLAUDE.md"; ln -s CLAUDE.md "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+agents_same "11h: AGENTS.md -> CLAUDE.md symlink, written once"
+[ -L "$P/AGENTS.md" ] && ok "agents_md 11h: AGENTS.md still a symlink" || bad "agents_md 11h" "symlink replaced"
+P=$(newproj); printf '# real\n' > "$P/CLAUDE.md"; ln "$P/CLAUDE.md" "$P/AGENTS.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+agents_same "11i: hard link, written once"
+[ "$P/CLAUDE.md" -ef "$P/AGENTS.md" ] && ok "agents_md 11i: still the same inode" || bad "agents_md 11i" "hard link detached"
+
+P=$(newproj); printf '# override\n' > "$P/AGENTS.override.md"
+OUT=$(bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P")
+printf '%s\n' "$OUT" | grep -qx 'agents_md_shadowed=AGENTS.override.md' \
+  && ok "agents_md 11j: AGENTS.override.md reported as shadowing" || bad "agents_md 11j" "no shadow key"
+
+P=$(newproj)
+OUT=$(bash "$INSTALL" --local "$PLUG" "$P")
+[ -f "$P/AGENTS.md" ] && printf '%s\n' "$OUT" | grep -qx 'agents_md=created' \
+  && ok "agents_md 11k: --local still writes AGENTS.md" || bad "agents_md 11k" "absent in --local"
+
 # ---- Case 6: malformed existing settings -> abort, no clobber ----
 P=$(newproj); mkdir -p "$P/.claude"
 printf '{not json' > "$P/.claude/settings.local.json"
@@ -235,6 +317,22 @@ RAW_BEFORE=$(cat "$P/.claude/settings.local.json")
 if bash "$INSTALL" $INSTALL_MODE "$PLUG" "$P" >/dev/null 2>&1; then bad "malformed" "exited 0 on invalid JSON"; else ok "malformed: non-zero exit"; fi
 [ "$(cat "$P/.claude/settings.local.json")" = "$RAW_BEFORE" ] && ok "malformed: file untouched" || bad "malformed" "file was clobbered"
 [ ! -d "$P/.claude/hooks" ] && ok "malformed: no side effects (hooks/ not created)" || bad "malformed" ".claude/hooks created before abort"
+
+# ---- Case 6b: valid JSON that is not an object -> abort before any write ----
+# `jq empty` accepts [] and null, so the merge failed only AFTER the hook
+# scripts were copied. Each body must be refused with nothing on disk changed.
+for mode in "--local:.claude/settings.local.json" "tracked:.claude/settings.json"; do
+  flag=${mode%%:*}; rel=${mode#*:}; [ "$flag" = tracked ] && flag=""
+  for body in '[]' 'null' '"s"' '42' '' '{} {}'; do
+    P=$(newproj); mkdir -p "$P/.claude"
+    printf '%s' "$body" > "$P/$rel"
+    BEFORE=$(cat "$P/$rel")
+    label="non-object ${rel##*/} '$body'"
+    if bash "$INSTALL" $flag "$PLUG" "$P" >/dev/null 2>&1; then bad "$label" "exited 0"; else ok "$label: non-zero exit"; fi
+    [ "$(cat "$P/$rel")" = "$BEFORE" ] && ok "$label: file untouched" || bad "$label" "file was clobbered"
+    [ ! -d "$P/.claude/hooks" ] && ok "$label: no side effects" || bad "$label" ".claude/hooks created before abort"
+  done
+done
 
 # ---- Case 7: user hook co-located in same entry survives (hook granularity) ----
 P=$(newproj); mkdir -p "$P/.claude"
@@ -482,7 +580,7 @@ printf '%s' "$OUT" | grep -q '^smoke=pass$' \
 # is the one the install path never ran.
 BROKEN="$(mktemp -d)"; mkdir -p "$BROKEN/scripts" "$BROKEN/templates"
 cp "$PLUG"/scripts/*.sh "$BROKEN/scripts/"
-cp "$PLUG"/templates/CLAUDE.md.template "$BROKEN/templates/"
+cp "$PLUG"/templates/*.md "$PLUG"/templates/*.json "$BROKEN/templates/"
 printf '#!/usr/bin/env bash
 if then fi
 ' > "$BROKEN/scripts/jj-session-start.sh"
@@ -534,6 +632,207 @@ else
   bad "smoke" "a failing smoke aborted the install (exit non-zero)"
 fi
 rm -rf "$BROKEN"
+
+# Harness smoke (#191): the installed Codex/agy commands are EXECUTED.
+smk() { printf '%s' "$1" | grep '^smoke=' || echo "smoke=none"; }
+P=$(newproj)
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && ok "harness smoke: plain dir passes (no false failure)" || bad "harness smoke" "plain dir: $(smk "$OUT")"
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && ok "harness smoke: .jj checkout passes" || bad "harness smoke" ".jj: $(smk "$OUT")"
+P="$(newproj)/a b"; mkdir -p "$P/.jj"
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && ok "harness smoke: path with a space passes" || bad "harness smoke" "space: $(smk "$OUT")"
+
+BROKEN="$(mktemp -d)"; mkdir -p "$BROKEN/scripts" "$BROKEN/templates"
+cp "$PLUG"/scripts/*.sh "$BROKEN/scripts/"; cp "$PLUG"/templates/* "$BROKEN/templates/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BROKEN/scripts/codex-guard.sh"
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" "$BROKEN" "$P" 2>/dev/null)
+smk "$OUT" | grep -q '^smoke=fail:codex:.*git status' \
+  && ok "harness smoke: allow-everything Codex guard fails" || bad "harness smoke" "codex: $(smk "$OUT")"
+cp "$PLUG"/scripts/codex-guard.sh "$BROKEN/scripts/codex-guard.sh"
+printf '#!/usr/bin/env bash\necho ok\n' > "$BROKEN/scripts/agy-guard.sh"
+P=$(newproj); mkdir "$P/.jj"
+rc=0; OUT=$(bash "$INSTALL" "$BROKEN" "$P" 2>/dev/null) || rc=$?
+smk "$OUT" | grep -q '^smoke=fail:agy:' && [ "$rc" -eq 0 ] \
+  && ok "harness smoke: silent agy guard fails, not fatal" || bad "harness smoke" "agy: $(smk "$OUT") rc=$rc"
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" --local "$BROKEN" "$P" 2>/dev/null)
+[ "$(smk "$OUT")" = "smoke=pass" ] && [ ! -e "$P/.codex" ] && ok "harness smoke: --local checks no harness" || bad "harness smoke" "--local: $(smk "$OUT")"
+rm -rf "$BROKEN"
+
+# ---- Case 12: Codex + agy harness hooks (#191) ----
+cg_count() { jq '[.. | objects | select((.command // "") | contains(".codex/hooks/codex-guard.sh"))] | length' "$1"; }
+P=$(newproj)
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+allx=yes
+for s in block-raw-git.sh check-jj-flags.sh codex-guard.sh; do [ -x "$P/.codex/hooks/$s" ] || allx=no; done
+for s in block-raw-git.sh check-jj-flags.sh agy-guard.sh; do [ -x "$P/.agents/hooks/$s" ] || allx=no; done
+[ "$allx" = yes ] && ok "harness 12a: six scripts installed +x" || bad "harness 12a" "a script is missing or not executable"
+if [ "$(cg_count "$P/.codex/hooks.json")" = 2 ] \
+   && [ "$(jq '[.hooks.PreToolUse[].hooks[] | select((.command // "") | contains("codex-guard.sh"))] | map(.onFailure) == ["block", null]' "$P/.codex/hooks.json")" = true ]; then
+  ok "harness 12a: .codex/hooks.json has 2 handlers, first onFailure=block, second none"
+else bad "harness 12a" "codex hooks.json wrong: $(cat "$P/.codex/hooks.json" 2>&1 | head -c 300)"; fi
+[ "$(jq 'has("jj-project-setup")' "$P/.agents/hooks.json" 2>/dev/null)" = true ] && ok "harness 12a: .agents/hooks.json has jj-project-setup" || bad "harness 12a" "agy key missing"
+printf '%s\n' "$OUT" | grep -qx 'codex_hooks=created' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=created' \
+  && ok "harness 12a: summary created/created" || bad "harness 12a" "summary: $OUT"
+if grep -rq "$P" "$P/.codex/hooks.json" "$P/.agents/hooks.json"; then bad "harness 12a" "absolute project path in a tracked file"; else ok "harness 12a: no absolute path in hook files"; fi
+
+C1=$(cat "$P/.codex/hooks.json"); A1=$(cat "$P/.agents/hooks.json")
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+if [ "$(cat "$P/.codex/hooks.json")" = "$C1" ] && [ "$(cat "$P/.agents/hooks.json")" = "$A1" ] \
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=unchanged' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=unchanged'; then
+  ok "harness 12b: re-run byte-identical, summary unchanged"
+else bad "harness 12b" "changed or wrong summary: $OUT"; fi
+
+# 12j: Codex keys each hook approval by its group and handler POSITION, so a
+# re-run must not move our group. Measured on codex 0.178: a moved group is
+# skipped silently by `codex exec` and app-server clients until re-approved.
+P=$(newproj)
+bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1
+jq '.hooks.PreToolUse += [{"matcher":"Bash","hooks":[{"type":"command","command":"echo after"}]}]' \
+  "$P/.codex/hooks.json" > "$P/cx.tmp" && cat "$P/cx.tmp" > "$P/.codex/hooks.json" && rm "$P/cx.tmp"
+jq '. + {"mine":{"PreToolUse":[]}}' "$P/.agents/hooks.json" > "$P/ag.tmp" && cat "$P/ag.tmp" > "$P/.agents/hooks.json" && rm "$P/ag.tmp"
+C1=$(cat "$P/.codex/hooks.json"); A1=$(cat "$P/.agents/hooks.json")
+# read-only: an `unchanged` file must not be written at all
+chmod 444 "$P/.codex/hooks.json" "$P/.agents/hooks.json"
+rc=0; OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>"$P/err") || rc=$?
+chmod 644 "$P/.codex/hooks.json" "$P/.agents/hooks.json"
+if [ "$rc" -eq 0 ] && [ "$(cat "$P/.codex/hooks.json")" = "$C1" ] && [ "$(cat "$P/.agents/hooks.json")" = "$A1" ] \
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=unchanged' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=unchanged' \
+   && ! grep -q 'hooks.json' "$P/err"; then
+  ok "harness 12j: a group after ours stays after it; both hook files unchanged and not written"
+else bad "harness 12j" "rc=$rc summary: $(printf '%s\n' "$OUT" | grep -E 'codex_hooks|agy_hooks' | tr '\n' ' ') order: $(jq -c '[.hooks.PreToolUse[].hooks[0].command]' "$P/.codex/hooks.json") err: $(head -c 200 "$P/err")"; fi
+
+# 12j'': duplicates and a mixed group: the FIRST pure group of ours is replaced in
+# place, a second pure one is dropped, and a mixed group keeps only the user's handler
+P=$(newproj); mkdir -p "$P/.codex"
+cat > "$P/.codex/hooks.json" <<'JSON'
+{"hooks":{"PreToolUse":[
+ {"matcher":"Bash","hooks":[{"type":"command","command":"echo mixed"},{"type":"command","command":"old bash .codex/hooks/codex-guard.sh a"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"old bash .codex/hooks/codex-guard.sh b"}]},
+ {"matcher":"Read","hooks":[{"type":"command","command":"echo a"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"old bash .codex/hooks/codex-guard.sh c"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"echo b"}]}]}}
+JSON
+bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1
+if [ "$(jq -c '[.hooks.PreToolUse[] | [.hooks[] | if (.command | contains(".codex/hooks/codex-guard.sh")) then "ours" else .command end]]' "$P/.codex/hooks.json")" = '[["echo mixed"],["ours","ours"],["echo a"],["echo b"]]' ] \
+   && [ "$(jq -c '.hooks.PreToolUse[1]' "$P/.codex/hooks.json")" = "$(jq -c '.hooks.PreToolUse[0]' "$PLUG/templates/codex-hooks.json")" ]; then
+  ok "harness 12j'': first pure group of ours replaced in place, duplicate dropped, mixed group stripped"
+else bad "harness 12j''" "$(jq -c '[.hooks.PreToolUse[] | [.hooks[].command]]' "$P/.codex/hooks.json")"; fi
+
+# 12j': a stale group of ours between two of the user's is refreshed where it sits
+P=$(newproj); mkdir -p "$P/.codex"
+cat > "$P/.codex/hooks.json" <<'JSON'
+{"hooks":{"PreToolUse":[
+ {"matcher":"Read","hooks":[{"type":"command","command":"echo before"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"old exec bash .codex/hooks/codex-guard.sh x"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"echo after"}]}]}}
+JSON
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+if [ "$(jq -c '[.hooks.PreToolUse[] | [.hooks[] | (.command | contains(".codex/hooks/codex-guard.sh"))]]' "$P/.codex/hooks.json")" = '[[false],[true,true],[false]]' ] \
+   && [ "$(jq -c '.hooks.PreToolUse[1]' "$P/.codex/hooks.json")" = "$(jq -c '.hooks.PreToolUse[0]' "$PLUG/templates/codex-hooks.json")" ] \
+   && [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command, .hooks.PreToolUse[2].hooks[0].command' "$P/.codex/hooks.json" | tr '\n' ' ')" = 'echo before echo after ' ] \
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=merged'; then
+  ok "harness 12j': stale group of ours refreshed in place, user's groups around it kept"
+else bad "harness 12j'" "$(jq -c '.hooks.PreToolUse' "$P/.codex/hooks.json") / $(printf '%s\n' "$OUT" | grep codex_hooks)"; fi
+
+# 12c: user's things kept; a stale copy of ours sharing a group with the user's handler
+P=$(newproj); mkdir -p "$P/.codex" "$P/.agents"
+cat > "$P/.codex/hooks.json" <<'JSON'
+{"description":"mine","hooks":{
+ "PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo post"}]}],
+ "PreToolUse":[{"matcher":"Bash","hooks":[
+   {"type":"command","command":"echo mine"},
+   {"type":"command","command":"old exec bash .codex/hooks/codex-guard.sh x"}]}]}}
+JSON
+printf '{"mine":{"PreToolUse":[]}}\n' > "$P/.agents/hooks.json"
+bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1
+if [ "$(cg_count "$P/.codex/hooks.json")" = 2 ] \
+   && [ "$(jq -r '.description' "$P/.codex/hooks.json")" = mine ] \
+   && [ "$(jq '.hooks.PostToolUse[0].hooks[0].command' "$P/.codex/hooks.json")" = '"echo post"' ] \
+   && [ "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command == "echo mine")] | length' "$P/.codex/hooks.json")" = 1 ]; then
+  ok "harness 12c: user's PostToolUse, description and handler kept; exactly 2 ours"
+else bad "harness 12c" "$(cat "$P/.codex/hooks.json")"; fi
+[ "$(jq 'has("mine") and has("jj-project-setup")' "$P/.agents/hooks.json")" = true ] && ok "harness 12c: agy 'mine' hook kept" || bad "harness 12c" "agy mine lost"
+
+# 12d: invalid hook files abort, nothing written
+for pair in '.codex/hooks.json:{bad' '.agents/hooks.json:[]' '.codex/hooks.json:{} {}' '.agents/hooks.json:{} {}'; do
+  f="${pair%%:*}"; content="${pair#*:}"
+  P=$(newproj); mkdir -p "$P/$(dirname "$f")"; printf '%s' "$content" > "$P/$f"
+  rc=0; bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 1 ] && [ ! -e "$P/.claude/hooks" ] && [ ! -e "$P/CLAUDE.md" ] && [ ! -e "$P/AGENTS.md" ] \
+     && { if [ "$f" = ".agents/hooks.json" ]; then [ ! -e "$P/.codex" ]; else [ ! -e "$P/.agents" ]; fi; }; then
+    ok "harness 12d: invalid $f aborts (rc=$rc), nothing written"
+  else bad "harness 12d" "$f: rc=$rc, wrote something"; fi
+done
+
+# 12d': valid JSON object of the wrong shape: exit 1, names the file, nothing written
+for pair in '.codex/hooks.json:{"hooks":[]}' '.codex/hooks.json:{"hooks":{"PreToolUse":[{"hooks":[{"command":5}]}]}}'; do
+  f="${pair%%:*}"; content="${pair#*:}"
+  P=$(newproj); mkdir -p "$P/$(dirname "$f")"; printf '%s' "$content" > "$P/$f"
+  rc=0; bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>"$P/err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF "$f" "$P/err" && [ "$(cat "$P/$f")" = "$content" ] \
+     && [ ! -e "$P/.claude/hooks" ] && [ ! -e "$P/CLAUDE.md" ] && [ ! -e "$P/AGENTS.md" ]; then
+    ok "harness 12d': wrong-shape $f -> rc 1, names the file, nothing written"
+  else bad "harness 12d'" "$f: rc=$rc err=$(head -c 200 "$P/err")"; fi
+done
+
+# 12i: a managed-block write that fails is reported, not claimed
+P=$(newproj); printf 'mine\n' > "$P/AGENTS.md"; chmod 444 "$P/AGENTS.md"
+if [ -w "$P/AGENTS.md" ]; then
+  echo "  SKIP: harness 12i (file still writable, running as root?)"
+else
+  OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+  printf '%s\n' "$OUT" | grep -qx 'agents_md=write_failed' && [ "$(cat "$P/AGENTS.md")" = mine ] \
+    && ok "harness 12i: read-only AGENTS.md -> agents_md=write_failed" || bad "harness 12i" "summary: $OUT"
+fi
+chmod 644 "$P/AGENTS.md"
+
+# 12e: --local
+P=$(newproj)
+OUT=$(bash "$INSTALL" --local "$PLUG" "$P" 2>/dev/null)
+if [ ! -e "$P/.codex" ] && [ ! -e "$P/.agents" ] && [ -f "$P/AGENTS.md" ] \
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=skipped' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=skipped'; then
+  ok "harness 12e: --local skips both, AGENTS.md still written"
+else bad "harness 12e" "wrong: $OUT"; fi
+
+# 12f: ignored directory
+P=$(newproj); printf '.codex/\n' > "$P/.gitignore"
+rc=0; OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>"$P/err") || rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$P/.codex/hooks.json" ] && printf '%s\n' "$OUT" | grep -qx 'harness_dirs_ignored=.codex' \
+   && grep -qF '.codex/' "$P/err"; then
+  ok "harness 12f: ignored .codex installs anyway, reported, rule named on stderr"
+else bad "harness 12f" "rc=$rc out=$OUT err=$(cat "$P/err")"; fi
+P=$(newproj)
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+printf '%s\n' "$OUT" | grep -q '^harness_dirs_ignored=' && bad "harness 12f" "key present without an ignore rule" || ok "harness 12f: key absent when nothing ignored"
+
+# 12g: non_colocated
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+printf '%s\n' "$OUT" | grep -qx 'non_colocated=true' && ok "harness 12g: .jj without .git -> non_colocated=true" || bad "harness 12g" "key missing"
+P=$(newproj); mkdir "$P/.jj"; printf 'gitdir: /x\n' > "$P/.git"
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+printf '%s\n' "$OUT" | grep -q '^non_colocated=' && bad "harness 12g" "key present with .git file" || ok "harness 12g: .jj + .git file -> key absent"
+P=$(newproj)
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+printf '%s\n' "$OUT" | grep -q '^non_colocated=' && bad "harness 12g" "key present with neither" || ok "harness 12g: neither -> key absent"
+
+# 12g': --local reports non_colocated too (AGENTS.md is still located via .git)
+P=$(newproj); mkdir "$P/.jj"
+OUT=$(bash "$INSTALL" --local "$PLUG" "$P" 2>/dev/null)
+printf '%s\n' "$OUT" | grep -qx 'non_colocated=true' && ok "harness 12g: --local .jj without .git -> non_colocated=true" || bad "harness 12g" "--local key missing"
+
+# 12h: path with a space; the installed Codex command must still deny git status
+SP=$(mktemp -d); P="$SP/proj with space"; mkdir -p "$P/.jj"
+bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1
+cmd=$(jq -r '.hooks.PreToolUse[].hooks[] | select(.onFailure == "block") | .command' "$P/.codex/hooks.json")
+dout=$(cd "$P" && printf '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | bash -c "$cmd" 2>/dev/null) || true
+printf '%s' "$dout" | grep -q '"deny"' && ok "harness 12h: installed Codex command denies git status under a spaced path" || bad "harness 12h" "no deny: $dout"
+rm -rf "$SP"
 
 echo ""
 echo "=== Results: $pass passed, $fail failed ==="

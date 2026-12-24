@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "d=$PWD; while :; do if [ -s \"$d/.codex/hooks/codex-guard.sh\" ]; then exec bash \"$d/.codex/hooks/codex-guard.sh\" block-raw-git.sh; fi; n=$(dirname \"$d\"); [ \"$n\" = \"$d\" ] && break; d=$n; done; d=$PWD; while :; do if [ -d \"$d/.jj\" ]; then echo 'jj guard: .codex/hooks/codex-guard.sh not found — re-run /project-setup' >&2; exit 2; fi; n=$(dirname \"$d\"); [ \"$n\" = \"$d\" ] && break; d=$n; done; exit 0",
+            "onFailure": "block",
+            "statusMessage": "jj guard: raw git"
+          },
+          {
+            "type": "command",
+            "command": "d=$PWD; while :; do if [ -f \"$d/.codex/hooks/codex-guard.sh\" ]; then exec bash \"$d/.codex/hooks/codex-guard.sh\" --advisory check-jj-flags.sh; fi; n=$(dirname \"$d\"); [ \"$n\" = \"$d\" ] && break; d=$n; done; exit 0",
+            "statusMessage": "jj guard: jj flags"
+          }
+        ]
+      }
+    ]
+  }
+}

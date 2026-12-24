@@ -5,8 +5,9 @@ set -euo pipefail
 # Deterministic installer for /project-setup (#78). No jj dependency.
 # Copies the three consumer hook scripts, deep-merges hooks+permissions into the
 # project's settings (replace-by-identity at HOOK granularity; PreCompact by
-# value; permissions union-deduped), installs/updates the CLAUDE.md section
-# (4-case hash logic), and prints a key=value summary. Aborts without any side
+# value; permissions union-deduped), installs/updates the CLAUDE.md and AGENTS.md
+# sections (4-case hash logic), installs the Codex (.codex/) and Antigravity
+# (.agents/) raw-git guard hooks, and prints a key=value summary. Aborts without any side
 # effect if an existing settings file is invalid JSON. bash 3.2-safe.
 #
 # WHERE THE SETTINGS GO (#97)
@@ -38,25 +39,34 @@ set -euo pipefail
 # documented design and is union-deduped, so a duplicate there is harmless.
 
 MODE="tracked"
-POSITIONAL=""
+USAGE='usage: project-setup-install.sh [--local] <plugin-root> <project-root>'
+# Positionals are kept as separate words (never re-split): a project path may
+# contain a space.
+PLUGIN_ROOT=""; PROJECT_ROOT=""; npos=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --local) MODE="local"; shift ;;
     --) shift; break ;;
     -*) printf 'unknown option: %s\n' "$1" >&2
-        printf 'usage: project-setup-install.sh [--local] <plugin-root> <project-root>\n' >&2
+        printf '%s\n' "$USAGE" >&2
         exit 64 ;;
-    *) POSITIONAL="$POSITIONAL $1"; shift ;;
+    *) npos=$((npos+1))
+       case "$npos" in 1) PLUGIN_ROOT="$1" ;; 2) PROJECT_ROOT="$1" ;; esac
+       shift ;;
   esac
 done
-# shellcheck disable=SC2086
-set -- $POSITIONAL
-
-PLUGIN_ROOT="${1:?usage: project-setup-install.sh [--local] <plugin-root> <project-root>}"
-PROJECT_ROOT="${2:?usage: project-setup-install.sh [--local] <plugin-root> <project-root>}"
+while [ $# -gt 0 ]; do   # anything after `--`
+  npos=$((npos+1))
+  case "$npos" in 1) PLUGIN_ROOT="$1" ;; 2) PROJECT_ROOT="$1" ;; esac
+  shift
+done
+if [ -z "$PLUGIN_ROOT" ] || [ -z "$PROJECT_ROOT" ]; then
+  printf '%s\n' "$USAGE" >&2
+  exit 1
+fi
 
 SRC="$PLUGIN_ROOT/scripts"
-TEMPLATE="$PLUGIN_ROOT/templates/CLAUDE.md.template"
+TEMPLATES="$PLUGIN_ROOT/templates"
 CLAUDE_DIR="$PROJECT_ROOT/.claude"
 # Project hook handlers live in .claude/hooks/ — the location every example in
 # the Claude Code hooks docs uses. Nothing auto-discovers it (hooks are always
@@ -84,8 +94,8 @@ RETIRED_SCRIPTS="require-jj-new.sh"
 # nothing on disk — not just leaving the settings file itself unchanged.)
 read_json_or_die() {
   if [ -f "$1" ]; then
-    if ! jq empty "$1" >/dev/null 2>&1; then
-      echo "ERROR: $1 exists but is not valid JSON; refusing to overwrite." >&2
+    if ! jq -se 'length == 1 and (.[0] | type == "object")' "$1" >/dev/null 2>&1; then
+      echo "ERROR: $1 exists but is not a JSON object; refusing to overwrite." >&2
       exit 1
     fi
     cat "$1"
@@ -104,6 +114,49 @@ if [ "$MODE" = "tracked" ]; then
   if [ -f "$SETTINGS_TRACKED" ]; then tracked_outcome="merged"; else tracked_outcome="created"; fi
 fi
 
+# Codex and agy hook files (tracked mode only). Validated AND merged here, before
+# any side effect, so a bad .agents/hooks.json leaves .claude/, CLAUDE.md and
+# AGENTS.md untouched too. The merges are computed now and written in step 2b.
+#
+# Codex: our handlers are identified by a command containing
+# .codex/hooks/codex-guard.sh. Codex keys each hook's approval by its group and
+# handler POSITION (and the file's absolute path), and `codex exec` and
+# app-server clients skip an unapproved hook without a word — so a re-run must
+# not move ours (measured on codex 0.178). The first group made only of our
+# handlers is replaced by the template's group where it sits; any other copy of
+# ours is stripped, and a group that leaves empty is dropped. With no such
+# group, ours is appended. The user's handlers, even ones sharing a group with a
+# stale copy of ours, survive, and a re-run never duplicates ours. agy: the
+# template's only key, "jj-project-setup", replaces itself in place; every other
+# key is the user's. A merge that reproduces the file byte for byte is reported
+# `unchanged` and not written.
+CODEX_MERGED=""; AGY_MERGED=""
+codex_outcome="skipped"; agy_outcome="skipped"
+if [ "$MODE" = "tracked" ]; then
+  CODEX_JSON="$PROJECT_ROOT/.codex/hooks.json"
+  AGY_JSON="$PROJECT_ROOT/.agents/hooks.json"
+  codex_base=$(read_json_or_die "$CODEX_JSON")
+  agy_base=$(read_json_or_die "$AGY_JSON")
+  CODEX_MERGED=$(printf '%s' "$codex_base" | jq --slurpfile t "$TEMPLATES/codex-hooks.json" '
+    def ours: (.command // "") | contains(".codex/hooks/codex-guard.sh");
+    def has_ours: any((.hooks // [])[]; ours);
+    def strip_ours: if has_ours then (.hooks |= map(select(ours | not))) | select((.hooks | length) > 0) else . end;
+    .hooks = (.hooks // {})
+    | (.hooks.PreToolUse // []) as $g
+    | ($g | map(has_ours and all(.hooks[]; ours)) | index(true)) as $i
+    | .hooks.PreToolUse = (
+        if $i == null then ($g | map(strip_ours)) + $t[0].hooks.PreToolUse
+        else [range($g | length) as $k | if $k == $i then $t[0].hooks.PreToolUse[] else ($g[$k] | strip_ours) end]
+        end)' 2>/dev/null) || { echo "ERROR: $CODEX_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
+  AGY_MERGED=$(printf '%s' "$agy_base" | jq --slurpfile t "$TEMPLATES/agy-hooks.json" '. + $t[0]' 2>/dev/null) || { echo "ERROR: $AGY_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
+  if [ ! -f "$CODEX_JSON" ]; then codex_outcome="created"
+  elif printf '%s\n' "$CODEX_MERGED" | cmp -s - "$CODEX_JSON"; then codex_outcome="unchanged"
+  else codex_outcome="merged"; fi
+  if [ ! -f "$AGY_JSON" ]; then agy_outcome="created"
+  elif printf '%s\n' "$AGY_MERGED" | cmp -s - "$AGY_JSON"; then agy_outcome="unchanged"
+  else agy_outcome="merged"; fi
+fi
+
 # --- 0b. tracked mode requires .gitignore not to exclude the .claude DIRECTORY ---
 # git (and jj) cannot re-include a file whose parent directory is excluded, so a
 # blanket `.claude/` makes `!.claude/settings.json` inert — measured on jj 0.43.0:
@@ -116,8 +169,11 @@ fi
 # installer could do in someone else's repository, so it refuses and explains.
 #
 # Abort BEFORE the copy loop: no scripts, no settings, no CLAUDE.md edit.
-if [ "$MODE" = "tracked" ] && [ -f "$PROJECT_ROOT/.gitignore" ]; then
-  blanket=""
+# blanket_ignore_rule <dir>: echoes the first .gitignore line that excludes the
+# DIRECTORY <dir> itself (nothing if none, or no .gitignore).
+blanket_ignore_rule() {
+  bir_d="$1"
+  [ -f "$PROJECT_ROOT/.gitignore" ] || return 0
   while IFS= read -r gi_line || [ -n "$gi_line" ]; do
     gi_line="${gi_line%$'\r'}"
     # trim trailing whitespace; leading whitespace is not meaningful in gitignore
@@ -130,13 +186,30 @@ if [ "$MODE" = "tracked" ] && [ -f "$PROJECT_ROOT/.gitignore" ]; then
     case "$gi_line" in
       ''|'#'*) continue ;;
       # Every spelling that excludes the DIRECTORY itself. Matching only the
-      # literal `.claude/` would let the same trap through in four other forms.
-      '.claude/'|'.claude'|'/.claude/'|'/.claude'|'.claude/**'|'/.claude/**')
-        blanket="$gi_line"; break ;;
+      # literal `<dir>/` would let the same trap through in four other forms.
+      "$bir_d/"|"$bir_d"|"/$bir_d/"|"/$bir_d"|"$bir_d/**"|"/$bir_d/**")
+        echo "$gi_line"; return 0 ;;
     esac
   done < "$PROJECT_ROOT/.gitignore"
+  return 0
+}
 
-  if [ -n "$blanket" ]; then
+harness_ignored=""
+if [ "$MODE" = "tracked" ]; then
+  blanket=$(blanket_ignore_rule .claude)
+  for hd in .codex .agents; do
+    hr=$(blanket_ignore_rule "$hd")
+    if [ -n "$hr" ]; then
+      harness_ignored="${harness_ignored:+$harness_ignored,}$hd"
+      harness_rules="${harness_rules:-}  $hd: \"$hr\"
+"
+    fi
+  done
+else
+  blanket=""
+fi
+
+if [ -n "$blanket" ]; then
     cat >&2 <<EOF
 ERROR: .gitignore excludes the .claude directory ("$blanket"), so a tracked
        .claude/settings.json can never be committed. Nothing was changed.
@@ -156,7 +229,6 @@ Then re-run /project-setup. Or, to keep everything untracked as before:
   /project-setup --local
 EOF
     exit 3
-  fi
 fi
 
 # --- 1. dirs + copy the consumer hook scripts ---
@@ -295,6 +367,31 @@ echo "mode=$MODE"
 echo "settings=$settings_outcome"
 echo "settings_tracked=$tracked_outcome"
 
+# --- 2b. Codex + Antigravity floor (#191) ---
+# Tracked mode only: these are repo-level files, and --local writes nothing
+# tracked. The two guard wrappers fail closed inside a jj checkout; the shared
+# block-raw-git.sh / check-jj-flags.sh are copied beside each so a harness reads
+# only its own directory. Merges were computed in the prelude.
+if [ "$MODE" = "tracked" ]; then
+  mkdir -p "$PROJECT_ROOT/.codex/hooks" "$PROJECT_ROOT/.agents/hooks"
+  for s in block-raw-git.sh check-jj-flags.sh codex-guard.sh; do
+    cp "$SRC/$s" "$PROJECT_ROOT/.codex/hooks/$s"; chmod +x "$PROJECT_ROOT/.codex/hooks/$s"
+  done
+  for s in block-raw-git.sh check-jj-flags.sh agy-guard.sh; do
+    cp "$SRC/$s" "$PROJECT_ROOT/.agents/hooks/$s"; chmod +x "$PROJECT_ROOT/.agents/hooks/$s"
+  done
+  [ "$codex_outcome" = unchanged ] || printf '%s\n' "$CODEX_MERGED" > "$CODEX_JSON"
+  [ "$agy_outcome" = unchanged ] || printf '%s\n' "$AGY_MERGED" > "$AGY_JSON"
+  if [ -n "$harness_ignored" ]; then
+    {
+      echo "NOTE: .gitignore excludes a directory the Codex/Antigravity guard lives in:"
+      printf '%s' "$harness_rules"
+      echo "The files were written, but a fresh clone or jj workspace will NOT get them,"
+      echo "so the guard is absent there. Narrow or remove that .gitignore line, then re-run."
+    } >&2
+  fi
+fi
+
 # --- 3. legacy cleanup: retire .claude/scripts/ ---
 # Runs AFTER the settings write, deliberately. Until settings point at the new
 # location, the old files are still the live handlers; deleting them first would
@@ -333,7 +430,32 @@ echo "legacy_scripts=$legacy_outcome"
 
 # --- 4. CLAUDE.md (4-case hash logic) ---
 md5hash() { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum; fi | cut -c1-8; }
-tmpl_hash=$(sed -n '/jj-project-setup:start/,/jj-project-setup:end/p' "$TEMPLATE" | sed '1d;$d' | md5hash)
+
+# compose_block <out-file> <fragment>...
+# Concatenates the fragments (names under templates/) with exactly one blank
+# line between them and writes start-marker(hash) + body + end-marker to
+# <out-file>. The hash is computed HERE, from the body, so no maintainer ever
+# hand-stamps it. The body ends in a single newline, and the hash equals what
+# the body_hash code in install_managed_block computes for the lines between
+# the markers of an installed file.
+compose_block() {
+  cb_out="$1"; shift
+  cb_body="$cb_out.body"
+  : > "$cb_body"
+  cb_first=1
+  for cb_f in "$@"; do
+    [ "$cb_first" -eq 1 ] || echo >> "$cb_body"
+    cb_first=0
+    cat "$TEMPLATES/$cb_f" >> "$cb_body"
+  done
+  cb_hash=$(md5hash < "$cb_body")
+  {
+    echo "<!-- jj-project-setup:start hash:$cb_hash -->"
+    cat "$cb_body"
+    echo "<!-- jj-project-setup:end -->"
+  } > "$cb_out"
+  rm -f "$cb_body"
+}
 
 # Markers are matched by "this LINE is a marker", never by "this line mentions
 # the marker". A plain substring search treats prose such as
@@ -343,61 +465,98 @@ tmpl_hash=$(sed -n '/jj-project-setup:start/,/jj-project-setup:end/p' "$TEMPLATE
 # silently destroying the prose and anything between. A real project documents
 # the convention in exactly this way (just below its block rather than above),
 # so the ordering that triggers it is one edit away.
-#
-# The template's own hash computation deliberately keeps the looser sed address
-# it shares with tests/test-template-hash.sh: the template is repo-controlled
-# and well-formed, and the two must agree byte-for-byte or the pin check breaks.
 START_RE='^[[:space:]]*<!--[[:space:]]*jj-project-setup:start'
 END_RE='^[[:space:]]*<!--[[:space:]]*jj-project-setup:end'
 
-claude_outcome=""
-if [ ! -f "$CLAUDE_MD" ]; then
-  cp "$TEMPLATE" "$CLAUDE_MD"
-  claude_outcome="created"
-elif grep -qE "$START_RE" "$CLAUDE_MD"; then
-  installed_hash=$(grep -E "$START_RE" "$CLAUDE_MD" | head -1 | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
-  if [ -n "$installed_hash" ] && [ "$installed_hash" = "$tmpl_hash" ]; then
-    claude_outcome="unchanged"
-  else
-    s_line=$(grep -nE "$START_RE" "$CLAUDE_MD" | head -1 | cut -d: -f1)
-    e_line=$(grep -nE "$END_RE" "$CLAUDE_MD" | head -1 | cut -d: -f1)
-    # A body that no longer hashes to the RECORDED hash was edited by the
-    # project after install: marker and body ship together from the template,
-    # so at install time they agree, and nothing but a hand edit breaks that.
-    # Comparing the recorded hash only with the TEMPLATE's cannot see it — a
-    # real project hardened the `SDD=` line inside its block and a later
-    # template bump silently reverted it. Keep the edited block, write the
-    # fresh one beside the file for the user to merge, and say so in the
-    # summary. Exit stays 0: the rest of the install is written, and non-zero
-    # is the contract for "nothing was".
-    body_hash=$(sed -n "$((s_line+1)),$((e_line-1))p" "$CLAUDE_MD" | md5hash)
-    if [ -n "$installed_hash" ] && [ "$body_hash" != "$installed_hash" ]; then
-      cp "$TEMPLATE" "$CLAUDE_MD.jj-project-setup.new"
-      claude_outcome="kept_edited"
+# install_managed_block <target> <block-file>
+# Echoes one of created|unchanged|updated|kept_edited|write_failed (the write's
+# own error is on stderr; this runs inside $(...) where set -e is off, so every
+# write must report its own failure). The fresh hash is read
+# from the block file's own marker.
+#
+# Writes IN PLACE: the new content is built in "$target.tmp" and then copied
+# over the target with `cat >`. `mv` over the target would swap in a new inode,
+# which turns a symlinked file into a regular one and silently detaches a
+# hard-linked one.
+install_managed_block() {
+  imb_target="$1"; imb_block="$2"
+  tmpl_hash=$(head -1 "$imb_block" | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
+  if [ ! -f "$imb_target" ]; then
+    cat "$imb_block" > "$imb_target" || { echo "write_failed"; return 0; }
+    echo "created"
+  elif grep -qE "$START_RE" "$imb_target"; then
+    installed_hash=$(grep -E "$START_RE" "$imb_target" | head -1 | grep -o 'hash:[0-9a-f]*' | sed 's/hash://')
+    if [ -n "$installed_hash" ] && [ "$installed_hash" = "$tmpl_hash" ]; then
+      echo "unchanged"
     else
-    # The prefix slice must be skipped entirely when the marker is on line 1.
-    # `sed -n "1,0p"` is an inverted range, and BSD sed prints line 1 for it
-    # rather than nothing — which re-emitted the stale start marker above the
-    # fresh one. The file then carried two start markers, and since the hash is
-    # read from the FIRST one, every later run saw a stale hash and duplicated
-    # the pair again. Observed in a real project before this guard existed.
-    # The tail slice needs no such guard: `sed -n "N,\$p"` with N past the last
-    # line correctly prints nothing.
-    {
-      [ "$s_line" -gt 1 ] && sed -n "1,$((s_line-1))p" "$CLAUDE_MD"
-      cat "$TEMPLATE"
-      sed -n "$((e_line+1)),\$p" "$CLAUDE_MD"
-    } > "$CLAUDE_MD.tmp"
-    mv "$CLAUDE_MD.tmp" "$CLAUDE_MD"
-    claude_outcome="updated"
+      s_line=$(grep -nE "$START_RE" "$imb_target" | head -1 | cut -d: -f1)
+      e_line=$(grep -nE "$END_RE" "$imb_target" | head -1 | cut -d: -f1)
+      # A body that no longer hashes to the RECORDED hash was edited by the
+      # project after install: marker and body ship together from the template,
+      # so at install time they agree, and nothing but a hand edit breaks that.
+      # Comparing the recorded hash only with the TEMPLATE's cannot see it — a
+      # real project hardened the `SDD=` line inside its block and a later
+      # template bump silently reverted it. Keep the edited block, write the
+      # fresh one beside the file for the user to merge, and say so in the
+      # summary. Exit stays 0: the rest of the install is written, and non-zero
+      # is the contract for "nothing was".
+      body_hash=$(sed -n "$((s_line+1)),$((e_line-1))p" "$imb_target" | md5hash)
+      if [ -n "$installed_hash" ] && [ "$body_hash" != "$installed_hash" ]; then
+        cp "$imb_block" "$imb_target.jj-project-setup.new" || { echo "write_failed"; return 0; }
+        echo "kept_edited"
+      else
+        # The prefix slice must be skipped entirely when the marker is on line 1.
+        # `sed -n "1,0p"` is an inverted range, and BSD sed prints line 1 for it
+        # rather than nothing — which re-emitted the stale start marker above the
+        # fresh one. The file then carried two start markers, and since the hash is
+        # read from the FIRST one, every later run saw a stale hash and duplicated
+        # the pair again. Observed in a real project before this guard existed.
+        # The tail slice needs no such guard: `sed -n "N,\$p"` with N past the last
+        # line correctly prints nothing.
+        {
+          [ "$s_line" -gt 1 ] && sed -n "1,$((s_line-1))p" "$imb_target"
+          cat "$imb_block"
+          sed -n "$((e_line+1)),\$p" "$imb_target"
+        } > "$imb_target.tmp" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+        cat "$imb_target.tmp" > "$imb_target" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+        rm -f "$imb_target.tmp"
+        echo "updated"
+      fi
     fi
+  else
+    { cat "$imb_block"; echo; cat "$imb_target"; } > "$imb_target.tmp" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+    cat "$imb_target.tmp" > "$imb_target" || { rm -f "$imb_target.tmp"; echo "write_failed"; return 0; }
+    rm -f "$imb_target.tmp"
+    echo "updated"
   fi
-else
-  { cat "$TEMPLATE"; echo; cat "$CLAUDE_MD"; } > "$CLAUDE_MD.tmp"
-  mv "$CLAUDE_MD.tmp" "$CLAUDE_MD"
-  claude_outcome="updated"
-fi
+}
+
+BLOCK_CLAUDE=$(mktemp)
+BLOCK_AGENTS=$(mktemp)
+trap 'rm -f "$BLOCK_CLAUDE" "$BLOCK_CLAUDE.body" "$BLOCK_AGENTS" "$BLOCK_AGENTS.body"' EXIT
+compose_block "$BLOCK_CLAUDE" vcs-shared.md vcs-claude.md
+claude_outcome=$(install_managed_block "$CLAUDE_MD" "$BLOCK_CLAUDE")
 echo "claude_md=$claude_outcome"
+
+# AGENTS.md: Codex and Antigravity read it, not CLAUDE.md. Shared fragment only.
+# Checked AFTER the CLAUDE.md pass so a CLAUDE.md just created through a link
+# resolves; if both names are one file the Claude pass already wrote it.
+AGENTS_MD="$PROJECT_ROOT/AGENTS.md"
+if [ -e "$CLAUDE_MD" ] && [ -e "$AGENTS_MD" ] && [ "$CLAUDE_MD" -ef "$AGENTS_MD" ]; then
+  agents_outcome="same_file_as_claude_md"
+else
+  compose_block "$BLOCK_AGENTS" vcs-shared.md
+  agents_outcome=$(install_managed_block "$AGENTS_MD" "$BLOCK_AGENTS")
+fi
+echo "agents_md=$agents_outcome"
+# Codex reads AGENTS.override.md INSTEAD of AGENTS.md, so our block is invisible there.
+[ -e "$PROJECT_ROOT/AGENTS.override.md" ] && echo "agents_md_shadowed=AGENTS.override.md"
+echo "codex_hooks=$codex_outcome"
+echo "agy_hooks=$agy_outcome"
+[ -z "$harness_ignored" ] || echo "harness_dirs_ignored=$harness_ignored"
+if [ -e "$PROJECT_ROOT/.jj" ] && [ ! -e "$PROJECT_ROOT/.git" ]; then
+  echo "non_colocated=true"
+fi
 
 # --- 6. smoke: prove the copied handlers actually run ---
 #
@@ -431,6 +590,76 @@ if [ -z "$smoke_fail" ]; then
   if [ -z "$smoke_fail" ] && [ -n "$smoke_out" ]; then
     printf '%s' "$smoke_out" | jq -e . >/dev/null 2>&1 \
       || smoke_fail="jj-session-start.sh emitted invalid JSON"
+  fi
+fi
+
+# Codex and agy: run the INSTALLED hook commands the way each harness would
+# (sh -c, payload on stdin, the harness's own cwd) and check the verdicts. Files
+# written and registered prove nothing if the wrapper cannot find or run its
+# guard (#191). Tracked mode only, and only after the Claude checks passed (the
+# first failure is the one reported). Writes nothing: payloads go in on a pipe.
+if [ -z "$smoke_fail" ] && [ "$MODE" = "tracked" ]; then
+  if [ -e "$PROJECT_ROOT/.jj" ]; then sm_jj=yes; else sm_jj=no; fi
+  sm_run() { # <start-dir> <command> <payload>: sets SM_OUT, SM_RC
+    SM_RC=0
+    SM_OUT=$( (cd "$1" && printf '%s' "$3" | sh -c "$2") 2>/dev/null ) || SM_RC=$?
+  }
+  sm_cx_payload() {
+    jq -cn --arg c "$1" --arg d "$PROJECT_ROOT" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c},cwd:$d}'
+  }
+  sm_agy_payload() {
+    jq -cn --arg c "$1" --arg d "$PROJECT_ROOT" \
+      '{toolCall:{name:"run_command",args:{CommandLine:$c}},cwd:$d}'
+  }
+
+  # Codex: select the strict handler by content, never by array position.
+  cx_cmd=$(jq -r '[.hooks.PreToolUse[]?.hooks[]?
+      | select((.command // "") | contains(".codex/hooks/codex-guard.sh"))
+      | select(.onFailure == "block")][0].command // empty' \
+      "$PROJECT_ROOT/.codex/hooks.json" 2>/dev/null) || cx_cmd=""
+  if [ -z "$cx_cmd" ]; then
+    smoke_fail="codex: no strict handler for codex-guard.sh in .codex/hooks.json"
+  else
+    for cx_dir in "" ".codex/hooks"; do
+      cx_from="${cx_dir:-the project root}"
+      sm_run "$PROJECT_ROOT${cx_dir:+/$cx_dir}" "$cx_cmd" "$(sm_cx_payload "git status")"
+      if [ "$sm_jj" = yes ]; then
+        if ! printf '%s' "$SM_OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then
+          smoke_fail="codex: git status not denied from $cx_from (exit $SM_RC)"; break
+        fi
+        sm_run "$PROJECT_ROOT${cx_dir:+/$cx_dir}" "$cx_cmd" "$(sm_cx_payload "jj log")"
+        if [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+          smoke_fail="codex: jj log not allowed from $cx_from (exit $SM_RC)"; break
+        fi
+      elif [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+        smoke_fail="codex: git status blocked outside a jj checkout, from $cx_from (exit $SM_RC)"; break
+      fi
+    done
+  fi
+
+  # agy: the wrapper runs from the directory holding hooks.json (.agents/).
+  # Silence means no objection; "allow" is never acceptable (it auto-approves).
+  if [ -z "$smoke_fail" ]; then
+    agy_cmd=$(jq -r '[."jj-project-setup".PreToolUse[]?.hooks[]?.command][0] // empty' \
+      "$PROJECT_ROOT/.agents/hooks.json" 2>/dev/null) || agy_cmd=""
+    if [ -z "$agy_cmd" ]; then
+      smoke_fail="agy: no jj-project-setup command in .agents/hooks.json"
+    else
+      sm_run "$PROJECT_ROOT/.agents" "$agy_cmd" "$(sm_agy_payload "git status")"
+      if [ "$sm_jj" = yes ]; then
+        if ! printf '%s' "$SM_OUT" | jq -e '.decision == "deny"' >/dev/null 2>&1; then
+          smoke_fail="agy: git status not denied from .agents (exit $SM_RC)"
+        else
+          sm_run "$PROJECT_ROOT/.agents" "$agy_cmd" "$(sm_agy_payload "jj log")"
+          if [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+            smoke_fail="agy: jj log not allowed from .agents (exit $SM_RC)"
+          fi
+        fi
+      elif [ "$SM_RC" -ne 0 ] || [ -n "$SM_OUT" ]; then
+        smoke_fail="agy: git status blocked outside a jj checkout, from .agents (exit $SM_RC)"
+      fi
+    fi
   fi
 fi
 
