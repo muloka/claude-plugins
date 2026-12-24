@@ -59,8 +59,8 @@ Read the script's `key=value` summary and confirm to the user what was set up:
 - AGENTS.md — per the `agents_md=` value: `created`, `updated`, `unchanged`, `kept_edited`, or `same_file_as_claude_md`. `kept_edited` gets the same instruction as CLAUDE.md's (merge by hand using `AGENTS.md.jj-project-setup.new`, delete it, re-run, do not present the setup as up to date). `same_file_as_claude_md` means one file serves both harnesses (symlink or hard link); it carries the Claude section too, which is noise to Codex and Antigravity and fine.
 - `claude_md=write_failed` / `agents_md=write_failed` — the file could not be written (read-only, or a broken symlink). Relay it as an error with the script's stderr text; the file is unchanged. Do not present the setup as complete.
 - `agents_md_shadowed=AGENTS.override.md` (only printed when that file exists) — Codex reads `AGENTS.override.md` instead of `AGENTS.md`, so our block never reaches it. Tell the user to merge the block from `AGENTS.md` into `AGENTS.override.md` by hand.
-- `codex_hooks=` — `created`, `merged`, or `skipped` (`--local`). The guard scripts and hook file for Codex (`.codex/`). **Tell the user to commit them**, like `.claude/settings.json`.
-- `agy_hooks=` — `created`, `merged`, or `skipped` (`--local`). The guard scripts and hook file for Antigravity (`.agents/`). **Tell the user to commit them**, like `.claude/settings.json`.
+- `codex_hooks=` — `created`, `merged`, `unchanged` (the hook file already matched and was not rewritten), or `skipped` (`--local`). The guard scripts and hook file for Codex (`.codex/`). **Tell the user to commit them**, like `.claude/settings.json`.
+- `agy_hooks=` — `created`, `merged`, `unchanged`, or `skipped` (`--local`). The guard scripts and hook file for Antigravity (`.agents/`). **Tell the user to commit them**, like `.claude/settings.json`.
 - `harness_dirs_ignored=<list>` (only printed when a directory is ignored) — `.gitignore` excludes `.codex` and/or `.agents`. The files were written, but a fresh clone or jj workspace will not get them, so the guard is absent there. Tell the user which `.gitignore` line to narrow or remove (the script names it on stderr). Do not edit `.gitignore` yourself.
 - `non_colocated=true` (only printed when `.jj` exists and `.git` does not) — see the reminder below.
 - Smoke test — value from `smoke=`. `pass` means the copied handlers parse, are
@@ -76,7 +76,7 @@ Read the script's `key=value` summary and confirm to the user what was set up:
 
 Then remind the user to:
 - **Restart Claude Code** for the hooks to take effect
-- **Codex** (only if `codex_hooks` is not `skipped`): trust the project, then approve both hooks in `/hooks`. Until then they are skipped, and Codex warns at startup. A re-run that changes only scripts needs no re-approval.
+- **Codex** (only if `codex_hooks` is not `skipped`): trust the project, then approve both hooks in `/hooks`. Until then Codex skips them, and only its terminal app warns at startup: `codex exec` and app-server clients such as T3 Code run without the guard and say nothing. Approval is per checkout path, so each clone and each jj workspace needs it once. On `unchanged`, a checkout that was already approved stays approved; on `merged`, check `/hooks` for a hook to re-approve. A re-run that changes only scripts needs no re-approval.
 - **Antigravity (agy)** (only if `agy_hooks` is not `skipped`): trust the workspace at its startup prompt.
 - **If `non_colocated=true`:** add `project_root_markers = [".git", ".jj"]` to `~/.codex/config.toml`, and start agy from the repo root.
 - Restart Codex and Antigravity too.

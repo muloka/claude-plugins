@@ -119,11 +119,17 @@ fi
 # AGENTS.md untouched too. The merges are computed now and written in step 2b.
 #
 # Codex: our handlers are identified by a command containing
-# .codex/hooks/codex-guard.sh. Every PreToolUse group loses them, groups left
-# empty are dropped, and the template's group is appended — so the user's own
-# handlers, even ones sharing a group with a stale copy of ours, survive, and a
-# re-run replaces ours without duplicating it. agy: the template's only key,
-# "jj-project-setup", replaces itself; every other key is the user's.
+# .codex/hooks/codex-guard.sh. Codex keys each hook's approval by its group and
+# handler POSITION (and the file's absolute path), and `codex exec` and
+# app-server clients skip an unapproved hook without a word — so a re-run must
+# not move ours (measured on codex 0.178). The first group made only of our
+# handlers is replaced by the template's group where it sits; any other copy of
+# ours is stripped, and a group that leaves empty is dropped. With no such
+# group, ours is appended. The user's handlers, even ones sharing a group with a
+# stale copy of ours, survive, and a re-run never duplicates ours. agy: the
+# template's only key, "jj-project-setup", replaces itself in place; every other
+# key is the user's. A merge that reproduces the file byte for byte is reported
+# `unchanged` and not written.
 CODEX_MERGED=""; AGY_MERGED=""
 codex_outcome="skipped"; agy_outcome="skipped"
 if [ "$MODE" = "tracked" ]; then
@@ -132,15 +138,23 @@ if [ "$MODE" = "tracked" ]; then
   codex_base=$(read_json_or_die "$CODEX_JSON")
   agy_base=$(read_json_or_die "$AGY_JSON")
   CODEX_MERGED=$(printf '%s' "$codex_base" | jq --slurpfile t "$TEMPLATES/codex-hooks.json" '
+    def ours: (.command // "") | contains(".codex/hooks/codex-guard.sh");
+    def has_ours: any((.hooks // [])[]; ours);
+    def strip_ours: if has_ours then (.hooks |= map(select(ours | not))) | select((.hooks | length) > 0) else . end;
     .hooks = (.hooks // {})
+    | (.hooks.PreToolUse // []) as $g
+    | ($g | map(has_ours and all(.hooks[]; ours)) | index(true)) as $i
     | .hooks.PreToolUse = (
-        ((.hooks.PreToolUse // [])
-          | map(.hooks = ((.hooks // []) | map(select(((.command // "") | contains(".codex/hooks/codex-guard.sh")) | not))))
-          | map(select((.hooks | length) > 0)))
-        + $t[0].hooks.PreToolUse)' 2>/dev/null) || { echo "ERROR: $CODEX_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
+        if $i == null then ($g | map(strip_ours)) + $t[0].hooks.PreToolUse
+        else [range($g | length) as $k | if $k == $i then $t[0].hooks.PreToolUse[] else ($g[$k] | strip_ours) end]
+        end)' 2>/dev/null) || { echo "ERROR: $CODEX_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
   AGY_MERGED=$(printf '%s' "$agy_base" | jq --slurpfile t "$TEMPLATES/agy-hooks.json" '. + $t[0]' 2>/dev/null) || { echo "ERROR: $AGY_JSON has an unexpected shape; refusing to overwrite." >&2; exit 1; }
-  if [ -f "$CODEX_JSON" ]; then codex_outcome="merged"; else codex_outcome="created"; fi
-  if [ -f "$AGY_JSON" ]; then agy_outcome="merged"; else agy_outcome="created"; fi
+  if [ ! -f "$CODEX_JSON" ]; then codex_outcome="created"
+  elif printf '%s\n' "$CODEX_MERGED" | cmp -s - "$CODEX_JSON"; then codex_outcome="unchanged"
+  else codex_outcome="merged"; fi
+  if [ ! -f "$AGY_JSON" ]; then agy_outcome="created"
+  elif printf '%s\n' "$AGY_MERGED" | cmp -s - "$AGY_JSON"; then agy_outcome="unchanged"
+  else agy_outcome="merged"; fi
 fi
 
 # --- 0b. tracked mode requires .gitignore not to exclude the .claude DIRECTORY ---
@@ -366,8 +380,8 @@ if [ "$MODE" = "tracked" ]; then
   for s in block-raw-git.sh check-jj-flags.sh agy-guard.sh; do
     cp "$SRC/$s" "$PROJECT_ROOT/.agents/hooks/$s"; chmod +x "$PROJECT_ROOT/.agents/hooks/$s"
   done
-  printf '%s\n' "$CODEX_MERGED" > "$CODEX_JSON"
-  printf '%s\n' "$AGY_MERGED" > "$AGY_JSON"
+  [ "$codex_outcome" = unchanged ] || printf '%s\n' "$CODEX_MERGED" > "$CODEX_JSON"
+  [ "$agy_outcome" = unchanged ] || printf '%s\n' "$AGY_MERGED" > "$AGY_JSON"
   if [ -n "$harness_ignored" ]; then
     {
       echo "NOTE: .gitignore excludes a directory the Codex/Antigravity guard lives in:"

@@ -152,12 +152,15 @@ In tracked mode `/project-setup` also installs the raw-git guard for Codex and A
 
 | Harness | Files | Before the guard is live |
 |---------|-------|--------------------------|
-| Codex | `.codex/hooks.json`, `.codex/hooks/` | Trust the project, then approve both hooks in `/hooks`. Until then they are skipped and Codex warns at startup. |
+| Codex | `.codex/hooks.json`, `.codex/hooks/` | Trust the project, then approve both hooks in `/hooks`. Until then Codex skips them, and only its terminal app warns at startup: `codex exec` and app-server clients such as T3 Code run without the guard and say nothing ([openai/codex#46210](https://github.com/openai/codex/issues/46210)). |
 | Antigravity | `.agents/hooks.json`, `.agents/hooks/` | Trust the workspace at the CLI's startup prompt. |
 
 Commit these files, like `.claude/settings.json`. Restart each harness after setup.
 
 - **Codex's approval pins the handler, not the script.** A re-run that only updates the scripts needs no re-approval; one that changes the hook's `command` does.
+- **Codex records each approval by checkout path and by the hook's position in `hooks.json`.** Each clone and each jj workspace needs its own trust and `/hooks` approval, and moving a hook un-approves it even if it is otherwise unchanged ([openai/codex#58011](https://github.com/openai/codex/issues/58011)). A re-run of `/project-setup` keeps its own hook group where it is and reports `codex_hooks=unchanged` when the file needed no change.
+- **Codex's sandbox makes `.git` read-only.** In a colocated repo, a jj command that has to snapshot the working copy fails with "Read-only file system" until you approve running it outside the sandbox.
+- **agy's CLI sandbox hides your home directory.** Commands agy runs in its terminal sandbox can't see it, so a jj installed there (mise, cargo, `~/.local/bin`) fails with "jj: command not found". The guard itself runs outside the sandbox and still works. Measured on agy 1.6; sessions over `agy acp` (T3 Code) ran jj normally.
 - **agy's guard stays silent when it has no objection.** It never answers `allow`, because in agy that auto-approves the call, so agy's own confirmation still applies to everything the guard lets through.
 - **jj without git colocated.** Both harnesses find the repository root by `.git`. For Codex, add `project_root_markers = [".git", ".jj"]` to `~/.codex/config.toml`. For agy, start sessions from the repo root. The installer reports `non_colocated=true` in this case.
 - **`--local`** skips both harnesses' hooks, but still writes `AGENTS.md`.

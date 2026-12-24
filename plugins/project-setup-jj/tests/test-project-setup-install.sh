@@ -683,9 +683,61 @@ if grep -rq "$P" "$P/.codex/hooks.json" "$P/.agents/hooks.json"; then bad "harne
 C1=$(cat "$P/.codex/hooks.json"); A1=$(cat "$P/.agents/hooks.json")
 OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
 if [ "$(cat "$P/.codex/hooks.json")" = "$C1" ] && [ "$(cat "$P/.agents/hooks.json")" = "$A1" ] \
-   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=merged' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=merged'; then
-  ok "harness 12b: re-run byte-identical, summary merged"
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=unchanged' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=unchanged'; then
+  ok "harness 12b: re-run byte-identical, summary unchanged"
 else bad "harness 12b" "changed or wrong summary: $OUT"; fi
+
+# 12j: Codex keys each hook approval by its group and handler POSITION, so a
+# re-run must not move our group. Measured on codex 0.178: a moved group is
+# skipped silently by `codex exec` and app-server clients until re-approved.
+P=$(newproj)
+bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1
+jq '.hooks.PreToolUse += [{"matcher":"Bash","hooks":[{"type":"command","command":"echo after"}]}]' \
+  "$P/.codex/hooks.json" > "$P/cx.tmp" && cat "$P/cx.tmp" > "$P/.codex/hooks.json" && rm "$P/cx.tmp"
+jq '. + {"mine":{"PreToolUse":[]}}' "$P/.agents/hooks.json" > "$P/ag.tmp" && cat "$P/ag.tmp" > "$P/.agents/hooks.json" && rm "$P/ag.tmp"
+C1=$(cat "$P/.codex/hooks.json"); A1=$(cat "$P/.agents/hooks.json")
+# read-only: an `unchanged` file must not be written at all
+chmod 444 "$P/.codex/hooks.json" "$P/.agents/hooks.json"
+rc=0; OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>"$P/err") || rc=$?
+chmod 644 "$P/.codex/hooks.json" "$P/.agents/hooks.json"
+if [ "$rc" -eq 0 ] && [ "$(cat "$P/.codex/hooks.json")" = "$C1" ] && [ "$(cat "$P/.agents/hooks.json")" = "$A1" ] \
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=unchanged' && printf '%s\n' "$OUT" | grep -qx 'agy_hooks=unchanged' \
+   && ! grep -q 'hooks.json' "$P/err"; then
+  ok "harness 12j: a group after ours stays after it; both hook files unchanged and not written"
+else bad "harness 12j" "rc=$rc summary: $(printf '%s\n' "$OUT" | grep -E 'codex_hooks|agy_hooks' | tr '\n' ' ') order: $(jq -c '[.hooks.PreToolUse[].hooks[0].command]' "$P/.codex/hooks.json") err: $(head -c 200 "$P/err")"; fi
+
+# 12j'': duplicates and a mixed group: the FIRST pure group of ours is replaced in
+# place, a second pure one is dropped, and a mixed group keeps only the user's handler
+P=$(newproj); mkdir -p "$P/.codex"
+cat > "$P/.codex/hooks.json" <<'JSON'
+{"hooks":{"PreToolUse":[
+ {"matcher":"Bash","hooks":[{"type":"command","command":"echo mixed"},{"type":"command","command":"old bash .codex/hooks/codex-guard.sh a"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"old bash .codex/hooks/codex-guard.sh b"}]},
+ {"matcher":"Read","hooks":[{"type":"command","command":"echo a"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"old bash .codex/hooks/codex-guard.sh c"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"echo b"}]}]}}
+JSON
+bash "$INSTALL" "$PLUG" "$P" >/dev/null 2>&1
+if [ "$(jq -c '[.hooks.PreToolUse[] | [.hooks[] | if (.command | contains(".codex/hooks/codex-guard.sh")) then "ours" else .command end]]' "$P/.codex/hooks.json")" = '[["echo mixed"],["ours","ours"],["echo a"],["echo b"]]' ] \
+   && [ "$(jq -c '.hooks.PreToolUse[1]' "$P/.codex/hooks.json")" = "$(jq -c '.hooks.PreToolUse[0]' "$PLUG/templates/codex-hooks.json")" ]; then
+  ok "harness 12j'': first pure group of ours replaced in place, duplicate dropped, mixed group stripped"
+else bad "harness 12j''" "$(jq -c '[.hooks.PreToolUse[] | [.hooks[].command]]' "$P/.codex/hooks.json")"; fi
+
+# 12j': a stale group of ours between two of the user's is refreshed where it sits
+P=$(newproj); mkdir -p "$P/.codex"
+cat > "$P/.codex/hooks.json" <<'JSON'
+{"hooks":{"PreToolUse":[
+ {"matcher":"Read","hooks":[{"type":"command","command":"echo before"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"old exec bash .codex/hooks/codex-guard.sh x"}]},
+ {"matcher":"Bash","hooks":[{"type":"command","command":"echo after"}]}]}}
+JSON
+OUT=$(bash "$INSTALL" "$PLUG" "$P" 2>/dev/null)
+if [ "$(jq -c '[.hooks.PreToolUse[] | [.hooks[] | (.command | contains(".codex/hooks/codex-guard.sh"))]]' "$P/.codex/hooks.json")" = '[[false],[true,true],[false]]' ] \
+   && [ "$(jq -c '.hooks.PreToolUse[1]' "$P/.codex/hooks.json")" = "$(jq -c '.hooks.PreToolUse[0]' "$PLUG/templates/codex-hooks.json")" ] \
+   && [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command, .hooks.PreToolUse[2].hooks[0].command' "$P/.codex/hooks.json" | tr '\n' ' ')" = 'echo before echo after ' ] \
+   && printf '%s\n' "$OUT" | grep -qx 'codex_hooks=merged'; then
+  ok "harness 12j': stale group of ours refreshed in place, user's groups around it kept"
+else bad "harness 12j'" "$(jq -c '.hooks.PreToolUse' "$P/.codex/hooks.json") / $(printf '%s\n' "$OUT" | grep codex_hooks)"; fi
 
 # 12c: user's things kept; a stale copy of ours sharing a group with the user's handler
 P=$(newproj); mkdir -p "$P/.codex" "$P/.agents"
